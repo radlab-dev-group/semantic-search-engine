@@ -57,6 +57,7 @@ from sse_lib.options import (
     text_document,
     validate_generative,
     validate_indexing,
+    validate_multi_collection_mode,
 )
 from sse_lib.transport import DEFAULT_TIMEOUT, Transport
 
@@ -852,14 +853,27 @@ class SSEClient:
         query: str,
         options: Optional[OptionsLike] = None,
         *,
+        collection_names: Optional[Sequence[str]] = None,
+        multi_collection_mode: Optional[str] = None,
         ignore_question_lang_detect: bool = False,
         **search_kwargs: Any,
     ) -> SearchResponse:
         """Run a (hybrid) search (``POST search_with_options``).
 
+        ``collection`` is one collection (a name, a :class:`Collection` or a
+        mapping with ``name``) or a **sequence of them**; ``collection_names``
+        names the same selection explicitly and wins over it.  A selection of
+        several collections is sent as ``collection_names[]`` with
+        ``multi_collection_mode`` — the server merges the hits and tags every
+        one of them with its collection (see the ``collection_*`` fields of
+        :class:`sse_lib.models.SearchHit`).
+
         ``options`` is a :class:`sse_lib.options.SearchOptions` or a dict; any
         single option can also be passed as a keyword argument, e.g.
         ``client.search("docs", "query", max_results=20, hybrid_search=True)``.
+        ``multi_collection_mode`` may come from the argument, from
+        ``SearchOptions`` or from a plain key of the options mapping; the
+        default of the server (``global_limit``) applies when none is given.
         The returned :class:`sse_lib.models.SearchResponse` carries the
         ``query_response_id`` needed by :meth:`generate_answer`.
         """
@@ -868,12 +882,22 @@ class SSEClient:
         search_options = self._build_options(
             SearchOptions, self.default_search_options, options, search_kwargs
         )
-        payload: Dict[str, Any] = {
-            "collection_name": _name(collection),
-            "query_str": str(query),
-            # The view calls json.loads() on this field - it must be a string.
-            "options": search_options.to_json(),
-        }
+        names, mode = _collection_scope(
+            collection,
+            collection_names=collection_names,
+            multi_collection_mode=multi_collection_mode,
+            options_dict=search_options.to_dict(),
+        )
+        payload: Dict[str, Any] = {"query_str": str(query)}
+        if len(names) > 1 or collection_names or mode is not None:
+            payload["collection_names"] = names
+            if mode is not None:
+                payload["multi_collection_mode"] = mode
+        else:
+            # A single collection keeps the historical request shape.
+            payload["collection_name"] = names[0]
+        # The view calls json.loads() on this field - it must be a string.
+        payload["options"] = search_options.to_json()
         if ignore_question_lang_detect:
             payload["ignore_question_lang_detect"] = True
 
@@ -1114,11 +1138,19 @@ class SSEClient:
         self,
         collection: Optional[CollectionLike] = None,
         *,
+        collection_names: Optional[Sequence[str]] = None,
+        multi_collection_mode: Optional[str] = None,
         options: Optional[OptionsLike] = None,
         chat_options: Optional[OptionsLike] = None,
         search_options: Optional[OptionsLike] = None,
     ) -> Chat:
         """Open a new chat (``POST new_chat``).
+
+        ``collection`` (a collection or a sequence of them) and
+        ``collection_names`` scope the chat to one or several collections; the
+        server saves the selection on the chat and a later message which names
+        nothing keeps searching it.  ``multi_collection_mode`` chooses the
+        aggregation (``per_collection`` / ``global_limit``).
 
         ``options`` configures generation, ``chat_options`` the switches of
         :class:`sse_lib.options.ChatOptions`, ``search_options`` the retrieval
@@ -1127,8 +1159,16 @@ class SSEClient:
         ``options`` dictionary, so the first two are merged into it.
         """
         payload: Dict[str, Any] = {}
-        if collection is not None:
-            payload["collection_name"] = _name(collection)
+        names, mode = _collection_scope(
+            collection,
+            collection_names=collection_names,
+            multi_collection_mode=multi_collection_mode,
+            options_dict=_plain_options(search_options),
+        )
+        if names:
+            payload["collection_names"] = names
+            if mode is not None:
+                payload["multi_collection_mode"] = mode
         combined = _plain_options(options)
         combined.update(_plain_options(chat_options))
         if combined:
@@ -1148,6 +1188,8 @@ class SSEClient:
         *,
         chat_options: Optional[OptionsLike] = None,
         collection: Optional[CollectionLike] = None,
+        collection_names: Optional[Sequence[str]] = None,
+        multi_collection_mode: Optional[str] = None,
         search_options: Optional[OptionsLike] = None,
         system_prompt: Optional[str] = None,
         **generation_kwargs: Any,
@@ -1159,26 +1201,36 @@ class SSEClient:
         ``chat_options`` holds the switches of the chat pipeline
         (:class:`sse_lib.options.ChatOptions`) and lands in the same
         ``options`` dictionary as the generation settings.
-        ``collection`` is required by the current server, even for a chat
-        created with a collection.
+
+        The collection is optional here: an explicit ``collection`` (a
+        collection or a sequence of them) or ``collection_names`` runs this
+        message in that scope, while omitting both keeps the scope the chat was
+        created with — ``collection_name`` is then not sent at all, so the
+        server does not read the omission as "a blank scope".
         """
         if chat_id is None:
             raise SSEValueError("chat_id is required")
         if not message or not str(message).strip():
             raise SSEValueError("message cannot be empty")
-        if collection is None:
-            raise SSEValueError("collection is required to send a chat message")
         combined = self._build_options(
             GenerativeOptions, None, options, generation_kwargs
         ).to_dict()
         combined.update(_plain_options(chat_options))
+        names, mode = _collection_scope(
+            collection,
+            collection_names=collection_names,
+            multi_collection_mode=multi_collection_mode,
+            options_dict=_plain_options(search_options),
+        )
         payload: Dict[str, Any] = {
             "chat_id": chat_id,
             "user_message": str(message),
             "options": combined,
         }
-        if collection is not None:
-            payload["collection_name"] = _name(collection)
+        if names:
+            payload["collection_names"] = names
+            if mode is not None:
+                payload["multi_collection_mode"] = mode
         if search_options:
             payload["search_options"] = _search_options_dict(
                 search_options, self.default_search_options
@@ -1272,6 +1324,60 @@ class SSEClient:
             )
         self._refresh_token = payload.get("refresh_token")
         self.set_token(str(token))
+
+
+def _collection_scope(
+    collection: Optional[CollectionLike] = None,
+    *,
+    collection_names: Optional[Sequence[str]] = None,
+    multi_collection_mode: Optional[str] = None,
+    options_dict: Optional[Dict[str, Any]] = None,
+) -> Tuple[List[str], Optional[str]]:
+    """The ``(collection_names, multi_collection_mode)`` a request has to carry.
+
+    ``collection`` is one collection or a sequence of them; explicit
+    ``collection_names`` win.  The mode comes from the argument, then from the
+    options (``multi_collection_mode``), then from the client default; it is
+    validated here, because the server refuses an unknown mode with
+    ``INVALID_PARAMS`` instead of falling back.  A single collection keeps the
+    historical payload shape, i.e. ``{"collection_name": ...}`` rather than a
+    one-item list, so old engines stay compatible.
+    """
+    names: List[str] = []
+    if collection_names is not None:
+        names = _dedupe_names(collection_names, "collection_names")
+    elif collection is not None:
+        names = _dedupe_names(
+            collection if _is_sequence(collection) else [collection], "collection"
+        )
+
+    mode = multi_collection_mode
+    if mode is None and options_dict:
+        mode = options_dict.get("multi_collection_mode")
+    if mode is not None:
+        mode = validate_multi_collection_mode(mode)
+    return names, mode
+
+
+def _is_sequence(value: Any) -> bool:
+    """Whether ``value`` is a *selection* of collections, not a single one."""
+    if isinstance(value, (str, bytes, bytearray, Mapping, Collection)):
+        return False
+    return isinstance(value, Sequence)
+
+
+def _dedupe_names(values: Sequence[Any], what: str) -> List[str]:
+    """Names of a selection, trimmed and de-duplicated, order preserved."""
+    if isinstance(values, (str, bytes, bytearray)) or isinstance(values, Mapping):
+        values = [values]
+    names: List[str] = []
+    for value in values:
+        name = _name(value)
+        if name and name not in names:
+            names.append(name)
+    if not names:
+        raise SSEValueError(f"{what} has to name at least one collection")
+    return names
 
 
 def _search_options_dict(

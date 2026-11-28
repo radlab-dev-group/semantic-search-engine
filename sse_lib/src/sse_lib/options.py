@@ -80,6 +80,12 @@ class SearchOptions:
     #: Share of the full-text leg in the rank fusion of a hybrid search.
     lexical_weight: Optional[float] = None
     use_and_operator: Optional[bool] = None
+    #: Strategy of a multi-collection search (``per_collection`` /
+    #: ``global_limit``).  The server also reads it from ``extra`` when a
+    #: caller passes it as a plain key, but declaring it keeps the value in
+    #: the typed payload and lets :meth:`SSEClient.search` hoist it to the
+    #: top level of the request.
+    multi_collection_mode: Optional[str] = None
     #: Keys of this dict are merged into the payload; escape hatch for options
     #: that this release of the library does not know about yet.
     extra: Optional[Dict[str, Any]] = None
@@ -99,6 +105,22 @@ class SearchOptions:
     def to_json(self) -> str:
         """JSON string, the wire format of the ``options`` form field."""
         return json.dumps(self.to_dict())
+
+
+#: Aggregation strategies of a multi-collection search
+#: (``core.validation.MULTI_COLLECTION_MODES``).
+MULTI_COLLECTION_MODES = ("per_collection", "global_limit")
+DEFAULT_MULTI_COLLECTION_MODE = "global_limit"
+
+
+def validate_multi_collection_mode(value: Any) -> str:
+    """Check a value of ``multi_collection_mode`` the way the server does."""
+    if not isinstance(value, str) or value.strip() not in MULTI_COLLECTION_MODES:
+        raise SSEValueError(
+            "multi_collection_mode has to be one of "
+            f"{', '.join(MULTI_COLLECTION_MODES)}, got {value!r}"
+        )
+    return value.strip()
 
 
 @dataclass
