@@ -820,7 +820,10 @@ class ChatTest(unittest.TestCase):
             search_options={"max_results": 10},
         )
         payload = client.fake_session.calls[0].json
-        self.assertEqual(payload["collection_name"], "my_docs")
+        # The chat endpoints take a list of collections; one collection is
+        # still a one-item list here (the server keeps a single primary one).
+        self.assertEqual(payload["collection_names"], ["my_docs"])
+        self.assertNotIn("collection_name", payload)
         self.assertEqual(payload["options"], {"generative_model": "m"})
         self.assertEqual(payload["search_options"], {"max_results": 10})
         self.assertEqual(chat.id, 3)
@@ -845,7 +848,7 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(payload["chat_id"], 3)
         self.assertEqual(payload["user_message"], "q")
         self.assertEqual(payload["options"], {"generative_model": "m"})
-        self.assertEqual(payload["collection_name"], "docs")
+        self.assertEqual(payload["collection_names"], ["docs"])
         self.assertEqual(reply.assistant_message, "a")
         self.assertEqual([message.text for message in reply.history], ["q"])
 
@@ -855,7 +858,7 @@ class ChatTest(unittest.TestCase):
             1, "q", collection="docs", generative_model="m", answer_language="pl"
         )
         self.assertEqual(
-            client.fake_session.calls[0].json["collection_name"], "docs"
+            client.fake_session.calls[0].json["collection_names"], ["docs"]
         )
         self.assertEqual(
             client.fake_session.calls[0].json["options"],

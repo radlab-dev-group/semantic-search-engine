@@ -82,10 +82,20 @@ class ClientRegressionTest(unittest.TestCase):
             client = SSEClient(HOST, api_prefix="", session=FakeSession())
         self.assertEqual(client.base_url, HOST)
 
-    def test_chat_requires_collection_before_sending_request(self):
+    def test_chat_message_without_a_scope_leaves_the_scope_to_the_chat(self):
+        # A message does not have to repeat the collection: the server keeps
+        # the scope the chat was created with, so the client must not send a
+        # ``collection_name`` at all (a blank one would not fall back).
+        client = build_client([ok({"generated_assistant_message": "a"})])
+        client.send_chat_message(1, "question")
+        payload = client.fake_session.calls[0].json
+        self.assertNotIn("collection_name", payload)
+        self.assertNotIn("collection_names", payload)
+
+    def test_chat_message_with_an_empty_selection_is_rejected(self):
         client = build_client([])
         with self.assertRaisesRegex(SSEValueError, "collection"):
-            client.send_chat_message(1, "question")
+            client.send_chat_message(1, "question", collection=[])
         self.assertEqual(client.fake_session.calls, [])
 
     def test_search_preserves_custom_options_through_client_defaults(self):
