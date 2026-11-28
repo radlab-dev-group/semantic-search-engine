@@ -454,6 +454,87 @@ All notable changes to the Semantic Search Engine are documented in this file.
   provenance fields, the global rescaling of `stats`, the filters skipped in
   a multi-collection query, the persisted selection and a sample request.
 
+#### Conversational memory survives a changed request (fix)
+
+The chat used to forget its own conversation. The scope of a turn was the
+whole `search_options` dictionary of the message that produced it, compared
+for equality with the dictionary of the next message; the clients resend
+`max_results`, `min_similarity`, `rerank_results`, `hybrid_search`,
+`return_with_factored_fields` with every request and the engine adds
+`collection_names` / `multi_collection_mode` itself, so any difference — a
+moved slider, a `"false"` from a form instead of a `False` — dropped the
+earlier turns. Since `0.1.9` the scope is what a search actually looks at:
+the collections and the `categories` / `documents` / `relative_paths` /
+`relative_path_contains` / `templates` / `only_template_documents` filters,
+compared as sets and by value (`memory.scope_signature`). Tuning knobs are not
+part of it.
+
+- A turn which did not search (a greeting, a thank-you, a question answered
+  from the chat alone) no longer breaks the pairing of the turns around it: it
+  stays in the dialogue without citations, and the newest turn which did search
+  is the one a follow-up transformation reads.
+- Every message is answered with the options the chat was opened with:
+  `new_chat` already stored `Chat.options` and `Chat.search_options`, and
+  `add_user_message` now merges them under whatever the message sends, so a
+  client which sends only `chat_id`, `user_message` and `options` keeps the
+  model, the RAG switches and the history budget of the chat. On the RAG path
+  the system prompt of the chat (with its citation instruction) is inherited
+  the same way when a follow-up does not send one.
+- `Chat.options` / `Chat.search_options` were written and never read; they are
+  read now.
+
+#### Conversational RAG answers like the search endpoint (fix)
+
+The chat rehydrated the evidence of a turn and either accepted all of it or
+threw away every turn of the conversation. The memory is now validated one
+source at a time (`_SourceValidator`): a citation survives when every chunk it
+stands for is present, belongs to a searched collection, is still used in
+search and still holds the text the answer was generated from; a source which
+fails costs that source, and the one turn which cannot be supported any more,
+never the rest of the conversation.
+
+- A citation of a stitched passage is rehydrated as the passage it was: the
+  numbered fragments of the engine (`convert_search_results_to_enumerated_documents`,
+  `stitch_adjacent_chunks`) now carry `text_ids` — every chunk the block is made
+  of — so a later turn shows the model the same continuous text the search
+  endpoint had shown it instead of the first chunk alone (which never matched
+  the stored text and cleared the memory).
+- The numbered context is cited by numbers in a single collection too: the
+  citation instruction which used to be added only for multi-collection answers
+  (`collection_citation_instruction`) now applies to every numbered context, so
+  `[1]` in an answer points at the source list the UI renders.
+- `generative_answer_for_response` completes the generation options it needs
+  (`resolve_generation_options`): the model falls back to
+  `LLM_ROUTER_GENERATIVE_MODEL` and then to the query-rewrite model, the source
+  budget to `100`, the flags to `False`, instead of raising `KeyError` on a chat
+  message which named none of them.
+- An empty context ends the turn with a readable sentence
+  (`NO_CONTEXT_ANSWER`, "Brak treści spełniających parametry wyszukiwania") and
+  keeps the chat usable, instead of failing the request of the whole message.
+- A single-collection chat search is stored with its collection provenance
+  (`annotate_collection=True`), so a citation of an earlier turn still names
+  the collection it came from when a later turn spans several collections.
+
+#### Tests
+- `src/sse_api/chat/tests/test_rag_memory.py`: `ScopeSignatureTests`,
+  `ConversationSurvivesOptionChangesTests` (a changed `max_results`, form
+  strings vs booleans, a turn without RAG state, the newest searched turn, and
+  the scope changes which still reset the conversation) and
+  `StitchedSourceTests` (blocks of several chunks, rehydration, per-source
+  filtering).
+- `src/sse_api/chat/tests/test_rag_conversation.py`: a message with empty
+  `options` answered with the options of the chat, the citation instruction
+  inherited by a follow-up, and an answer without evidence.
+- `src/sse_api/engine/tests/test_context_stitching.py`: `text_ids` of a stitched
+  block and of a single chunk.
+- `src/sse_api/engine/tests/test_generative_router_payloads.py`: a chat message
+  without generation options, an empty context, and the citation instruction of
+  a single-collection numbered context.
+
+#### Documentation
+- `src/sse_api/chat/README.md` documents the scope of a conversation, the
+  options inherited from the chat and the per-source rehydration of evidence.
+
 ## [0.1.8]
 
 ### Added

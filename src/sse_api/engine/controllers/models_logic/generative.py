@@ -32,7 +32,6 @@ from sse_api.engine.controllers.search.semantic import (
     DBSemanticSearchController,
 )  # noqa: F401
 
-
 #: The RAG context of a multi-collection search carries collection-prefixed
 #: document names.  The numbered RAG mode is preferred: the answer contains
 #: compact clickable references such as ``[1]`` and the collection / document
@@ -50,6 +49,69 @@ MULTI_COLLECTION_ENUMERATED_INSTRUCTION = (
     "dokumentów ani kolekcji; pełne źródła są widoczne w liście cytowań. "
     "Cytuj tylko numery istniejących fragmentów."
 )
+
+
+#: What the answer needs before it can be generated at all.  A chat message
+#: often names only the question; the model and the budget of the answer then
+#: come from what the deployment has configured, and only then from constants.
+DEFAULT_PERCENTAGE_RANK_MASS = 100
+DEFAULT_ANSWER_MODEL_ENV = "LLM_ROUTER_GENERATIVE_MODEL"
+
+#: What the reader is told when nothing in the scope supports an answer.  It is
+#: a sentence, not a failure: the chat keeps this message as the answer of the
+#: turn and stays usable, instead of ending the request with a server error.
+NO_CONTEXT_ANSWER = "Brak treści spełniających parametry wyszukiwania"
+
+
+def _option_bool(value, default=False):
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in {"1", "true", "yes", "y", "on", "tak"}:
+            return True
+        if text in {"0", "false", "no", "n", "off", "nie", ""}:
+            return False
+    return default
+
+
+def resolve_generation_options(query_options: dict | None) -> dict:
+    """Complete the generation options of one answer.
+
+    ``query_options`` reaches the engine from several callers (a search answer, a
+    chat message, a client which resends its whole form).  Reading it used to
+    mean ``query_options["generative_model"]`` and
+    ``query_options["percentage_rank_mass"]`` -- and a chat message which did not
+    repeat them crashed or answered nothing.  Here every key the reader needs is
+    present: what the caller said wins, the environment fills the model, and a
+    constant fills the rest.  Nothing is sent to the model which the caller did
+    not ask for, so sampling parameters keep their meaning.
+    """
+    options = dict(query_options or {})
+    model = options.get("generative_model")
+    if not isinstance(model, str) or not model.strip():
+        model = (
+            os.getenv(DEFAULT_ANSWER_MODEL_ENV, "").strip()
+            or options.get("query_rewrite_model")
+            or ""
+        )
+    options["generative_model"] = model.strip() if isinstance(model, str) else model
+
+    mass = options.get("percentage_rank_mass")
+    try:
+        mass = float(mass) if mass is not None and mass != "" else None
+    except (TypeError, ValueError):
+        mass = None
+    if mass is None:
+        mass = DEFAULT_PERCENTAGE_RANK_MASS
+    options["percentage_rank_mass"] = min(max(int(mass), 0), 100)
+
+    options["system_prompt_with_enumerated_documents"] = _option_bool(
+        options.get("system_prompt_with_enumerated_documents"), False
+    )
+    return options
 
 
 def _result_items(search_results):
@@ -91,17 +153,32 @@ def has_collection_provenance(search_results) -> bool:
     )
 
 
+#: How a numbered context is cited, whatever the number of collections.  One
+#: collection or five, the model is shown ``[1] [2] [3]`` and must answer with
+#: the same numbers; the earlier rule only spelled this out for multi-collection
+#: answers, so a single-collection chat was left to guess between ``[1]`` and
+#: ``[raport.pdf]``.
+ENUMERATED_CITATION_INSTRUCTION = (
+    "Po każdym zdaniu opartym na fragmentach kontekstu podaj w nawiasach "
+    "kwadratowych wyłącznie numery wykorzystanych źródeł, np. [1] lub [1][2]. "
+    "Nie wypisuj w treści odpowiedzi nazw dokumentów. Cytuj tylko numery "
+    "fragmentów, które istnieją w kontekście."
+)
+
+
 def collection_citation_instruction(
     search_results, system_prompt_with_enumerated_documents: bool
 ) -> str | None:
-    """Citation instruction for a multi-collection RAG context, if needed."""
-    if not is_multi_collection_context(search_results):
-        return None
-    return (
-        MULTI_COLLECTION_ENUMERATED_INSTRUCTION
-        if system_prompt_with_enumerated_documents
-        else MULTI_COLLECTION_CITATION_INSTRUCTION
-    )
+    """Citation instruction for a numbered (or legacy) RAG context.
+
+    Returns the instruction the answer needs to cite its sources the way the
+    caller can render them, or ``None`` when the prompt already says it.
+    """
+    if not system_prompt_with_enumerated_documents:
+        if not is_multi_collection_context(search_results):
+            return None
+        return MULTI_COLLECTION_CITATION_INSTRUCTION
+    return ENUMERATED_CITATION_INSTRUCTION
 
 
 class GenerativeModelConfig:
@@ -348,7 +425,7 @@ class GenerativeModelControllerApi:
                     registry,
                 )
             if not request_data["enumerated_documents"]:
-                return None, None
+                return NO_CONTEXT_ANSWER, 0.0
         else:
             request_data["texts"] = convert_search_results_to_doc2answer(
                 search_results=search_results,
@@ -356,7 +433,7 @@ class GenerativeModelControllerApi:
                 use_doc_names_in_response=use_doc_names_in_response,
             )
             if not len(request_data["texts"]):
-                return None, None
+                return NO_CONTEXT_ANSWER, 0.0
 
         effective_system_prompt = system_prompt
         instruction = collection_citation_instruction(
@@ -367,7 +444,10 @@ class GenerativeModelControllerApi:
             effective_system_prompt = (
                 f"{base}\n\n{instruction}" if base else instruction
             )
-        if isinstance(effective_system_prompt, str) and effective_system_prompt.strip():
+        if (
+            isinstance(effective_system_prompt, str)
+            and effective_system_prompt.strip()
+        ):
             request_data["system_prompt"] = effective_system_prompt.strip()
 
         _r_client = self._create_router_client(qa_gen_model)
@@ -394,9 +474,7 @@ class GenerativeModelControllerApi:
         if response_metadata is not None:
             if system_prompt_with_enumerated_documents:
                 response_metadata.update(generated_answer.model_dump())
-                response_metadata["citations"] = request_data[
-                    "enumerated_documents"
-                ]
+                response_metadata["citations"] = request_data["enumerated_documents"]
                 if rag_context is not None:
                     response_metadata["citation_registry"] = rag_context["registry"]
                     response_metadata["answer_source"] = (
@@ -594,6 +672,7 @@ class GenerativeModelController:
             ``(answer, translated_answer, generation_time)`` where any element
             may be ``None`` on failure.
         """
+        query_options = resolve_generation_options(query_options)
         generation_options = self._prepare_generation_options(query_options)
 
         last_user_message = self.handle_message_state(
@@ -715,22 +794,29 @@ class GenerativeModelController:
         # A multi-collection answer must use the numbered RAG mode: the UI
         # turns [1], [2]… into clickable footnotes pointing at the source list.
         # A one-collection response keeps whatever mode the caller requested.
-        effective_query_options = dict(query_options or {})
+        #: The options as the caller sent them, read through the same tolerant
+        #: reader as in the rest of the module (so a missing key never raises).
+        query_options = resolve_generation_options(query_options)
+        effective_query_options = dict(query_options)
         if is_multi_collection_context(
             getattr(user_response, "detailed_results_json", None)
         ):
             effective_query_options["system_prompt_with_enumerated_documents"] = True
 
-        generation_options = self._prepare_generation_options(query_options)
+        generation_options = self._prepare_generation_options(
+            effective_query_options
+        )
         response_metadata = {}
 
         generated_answer, generation_time = (
             self.generative_answer_for_response_from_api(
                 user_response=user_response,
-                generative_model=query_options["generative_model"],
+                generative_model=effective_query_options["generative_model"],
                 query_instruction=query_instruction,
-                percentage_rank_mass=query_options["percentage_rank_mass"],
-                use_doc_names_in_response=query_options["use_doc_names_in_response"],
+                percentage_rank_mass=effective_query_options["percentage_rank_mass"],
+                use_doc_names_in_response=effective_query_options.get(
+                    "use_doc_names_in_response", False
+                ),
                 generation_options=generation_options,
                 system_prompt=system_prompt,
                 system_prompt_with_enumerated_documents=effective_query_options.get(
@@ -747,7 +833,7 @@ class GenerativeModelController:
         query_response_answer = UserQueryResponseAnswer(
             user_response=user_response,
             is_generative=True,
-            answer_options=query_options,
+            answer_options=effective_query_options,
             query_instruction_prompt=query_instruction,
             generated_answer=generated_answer,
             generative_qa_result_json=response_metadata or None,
@@ -757,9 +843,9 @@ class GenerativeModelController:
         if self.store_to_db:
             query_response_answer.save()
 
-        if query_options.get("translate_answer", False):
+        if effective_query_options.get("translate_answer", False):
             if self.deepl_api_key:
-                target_lang = query_options["answer_language"]
+                target_lang = effective_query_options["answer_language"]
                 generated_answer_translated = TextUtils.translate_text_deepl(
                     text_str=generated_answer,
                     target_lang=target_lang,

@@ -84,20 +84,21 @@ class RagConversationTests(EndpointInputMixin, PreviewFixture, TestCase):
             citations=data["enumerated_documents"],
         )
 
-    def send(self, text):
-        return self.invoke(
-            AddUserMessageToChatWithSystemResponse,
-            {
-                "chat_id": self.chat.pk,
-                "user_message": text,
-                "options": {
-                    "use_rag_supervisor": True,
-                    "generative_model": "test-model",
-                    "percentage_rank_mass": 100,
-                    "use_doc_names_in_response": False,
-                },
-            },
-        ).data
+    ANSWER_OPTIONS = {
+        "use_rag_supervisor": True,
+        "generative_model": "test-model",
+        "percentage_rank_mass": 100,
+        "use_doc_names_in_response": False,
+    }
+
+    def send(self, text, **extra):
+        payload = {
+            "chat_id": self.chat.pk,
+            "user_message": text,
+            "options": dict(self.ANSWER_OPTIONS),
+        }
+        payload.update(extra)
+        return self.invoke(AddUserMessageToChatWithSystemResponse, payload).data
 
     def test_three_turns_resume_and_transform_without_search(self):
         with (
@@ -217,3 +218,78 @@ class RagConversationTests(EndpointInputMixin, PreviewFixture, TestCase):
                 self.send("Obowiązki?")
         self.assertFalse(Message.objects.filter(chat=self.chat).exists())
         self.assertEqual(UserQuery.objects.count(), 0)
+
+    def rag_patches(self):
+        """Everything the RAG path touches outside the database."""
+        return (
+            patch(
+                "sse_api.chat.controllers.message.SearchQueryController.new_query",
+                side_effect=self.search,
+            ),
+            patch(
+                "sse_api.engine.controllers.models_logic.generative.get_accumulated_docs_by_rank_perc",
+                return_value=[self.document.name],
+            ),
+            patch(
+                "sse_api.engine.controllers.models_logic.generative.GenerativeModelControllerApi._create_router_client",
+                return_value=self.router,
+            ),
+            patch.object(
+                AddUserMessageToChatWithSystemResponse,
+                "chat_controller",
+                self.new_controller(),
+            ),
+        )
+
+    def test_a_message_without_options_uses_the_options_of_the_chat(self):
+        """The chat decides how it is answered, not the last request alone."""
+        self.chat.options = dict(self.ANSWER_OPTIONS)
+        self.chat.save()
+        search, mass, router, controller = self.rag_patches()
+        with search as search, mass, router, controller:
+            response = self.invoke(
+                AddUserMessageToChatWithSystemResponse,
+                {
+                    "chat_id": self.chat.pk,
+                    "user_message": "Obowiązki?",
+                    "options": {},
+                },
+            ).data
+        self.assertTrue(response["status"])
+        self.assertEqual(search.call_count, 1)
+        self.assertEqual(response["body"]["answer_source"], "rag")
+        self.assertEqual([item["n"] for item in response["body"]["citations"]], [1])
+
+    def test_follow_up_keeps_the_citation_instruction_of_the_chat(self):
+        instruction = "Cytuj numery źródeł w nawiasach kwadratowych."
+        search, mass, router, controller = self.rag_patches()
+        with search, mass, router, controller:
+            self.assertTrue(
+                self.send("Obowiązki?", system_prompt=instruction)["status"]
+            )
+            self.assertTrue(self.send("A dla MŚP?")["status"])
+        self.assertIn(instruction, self.payloads[-1]["system_prompt"])
+        # The follow-up is answered with the conversation it belongs to.
+        self.assertEqual(
+            [turn["user"] for turn in self.payloads[-1]["historical_messages"]],
+            ["Obowiązki?"],
+        )
+
+    def test_answer_without_evidence_is_a_sentence_not_a_failure(self):
+        search, mass, router, controller = self.rag_patches()
+        with (
+            search,
+            mass,
+            patch(
+                "sse_api.engine.controllers.models_logic.generative.get_accumulated_docs_by_rank_perc",
+                return_value=[],
+            ),
+            router,
+            controller,
+        ):
+            response = self.send("Pytanie bez pokrycia?")
+        self.assertTrue(response["status"])
+        self.assertEqual(
+            response["body"]["generated_assistant_message"],
+            "Brak treści spełniających parametry wyszukiwania",
+        )
