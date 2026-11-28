@@ -78,7 +78,7 @@ class MultiCollectionSearchTests(EndpointInputMixin, TestCase):
                 side_effect=mock_get_collection,
             ),
             patch(
-                "sse_api.engine.api.DBSemanticSearchController.prepare_controller_for_collection"
+                "sse_api.engine.controllers.search.query.DBSemanticSearchController.prepare_controller_for_collection"
             ) as mock_prep,
             patch("sse_api.engine.models.UserQuery.objects.create") as mock_uq_create,
             patch(
@@ -220,7 +220,7 @@ class MultiCollectionSearchTests(EndpointInputMixin, TestCase):
                 side_effect=mock_get_collection,
             ),
             patch(
-                "sse_api.engine.api.DBSemanticSearchController.prepare_controller_for_collection"
+                "sse_api.engine.controllers.search.query.DBSemanticSearchController.prepare_controller_for_collection"
             ) as mock_prep,
             patch("sse_api.engine.models.UserQuery.objects.create") as mock_uq_create,
             patch(

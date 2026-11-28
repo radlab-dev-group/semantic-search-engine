@@ -153,6 +153,62 @@ def test_global_limit_cuts_and_rescales_even_with_zero_scores():
     }
 
 
+def test_global_limit_prefers_normalized_scores_across_incomparable_raw_scales():
+    """A cosine-scale collection must not drown an RRF-scale one in the cut.
+
+    Both retrieval stages normalize their hits onto ``[0, 1]`` as
+    ``score_normalized``; the raw ``score`` is not comparable between
+    scales, so ranking the global cut by it kept the single collection
+    with the highest raw values (the deployed report: chat answered from
+    the first collection only).
+    """
+    detailed = [
+        {"document_name": "[A] a1.pdf", "score": 0.81, "score_normalized": 0.905, "collection_name": "a"},
+        {"document_name": "[A] a2.pdf", "score": 0.80, "score_normalized": 0.900, "collection_name": "a"},
+        {"document_name": "[A] a3.pdf", "score": 0.79, "score_normalized": 0.895, "collection_name": "a"},
+        {"document_name": "[B] b1.pdf", "score": 0.033, "score_normalized": 0.990, "collection_name": "b"},
+        {"document_name": "[B] b2.pdf", "score": 0.032, "score_normalized": 0.960, "collection_name": "b"},
+    ]
+    stats = {
+        item["document_name"]: {"score_weighted": item["score_normalized"]}
+        for item in detailed
+    }
+    items, merged_stats = aggregate_results(
+        detailed, stats, mode="global_limit", max_results=4
+    )
+    names = [item["document_name"] for item in items]
+    assert "[B] b1.pdf" in names
+    assert "[B] b2.pdf" in names
+    assert names[0] == "[B] b1.pdf"
+    assert set(merged_stats) == set(names)
+
+
+def test_global_limit_falls_back_to_raw_score_without_normalized_scores():
+    detailed = [
+        {"document_name": "[A] a.pdf", "score": 0.9, "collection_name": "a"},
+        {"document_name": "[B] b.pdf", "score": 0.1, "collection_name": "b"},
+    ]
+    items, _ = aggregate_results(
+        detailed, {}, mode="global_limit", max_results=1
+    )
+    assert [item["document_name"] for item in items] == ["[A] a.pdf"]
+
+
+def test_global_limit_keeps_per_collection_order_with_normalized_scores():
+    detailed = [
+        {"document_name": "[A] low.pdf", "score": 0.99, "score_normalized": 0.01, "collection_name": "a"},
+        {"document_name": "[A] high.pdf", "score": 0.10, "score_normalized": 0.99, "collection_name": "a"},
+        {"document_name": "[B] mid.pdf", "score": 50.0, "score_normalized": 0.50, "collection_name": "b"},
+    ]
+    items, _ = aggregate_results(
+        detailed, {}, mode="global_limit", max_results=2
+    )
+    assert [item["document_name"] for item in items] == [
+        "[A] high.pdf",
+        "[B] mid.pdf",
+    ]
+
+
 def test_global_limit_can_rank_by_a_separate_rerank_score():
     detailed = [
         {
@@ -484,7 +540,7 @@ class MultiCollectionCompletionTests(EndpointInputMixin, TestCase):
                 return_value=coll,
             ),
             patch(
-                "sse_api.engine.api.DBSemanticSearchController.prepare_controller_for_collection",
+                "sse_api.engine.controllers.search.query.DBSemanticSearchController.prepare_controller_for_collection",
                 return_value=sem,
             ),
             patch("sse_api.engine.models.UserQuery.objects.create") as uq,
@@ -540,7 +596,7 @@ class MultiCollectionCompletionTests(EndpointInputMixin, TestCase):
                 side_effect=lookup,
             ),
             patch(
-                "sse_api.engine.api.DBSemanticSearchController.prepare_controller_for_collection",
+                "sse_api.engine.controllers.search.query.DBSemanticSearchController.prepare_controller_for_collection",
                 return_value=sem,
             ),
             patch("sse_api.engine.models.UserQuery.objects.create") as uq,
@@ -610,7 +666,7 @@ class MultiCollectionCompletionTests(EndpointInputMixin, TestCase):
                 }.get(collection_name),
             ),
             patch(
-                "sse_api.engine.api.DBSemanticSearchController.prepare_controller_for_collection",
+                "sse_api.engine.controllers.search.query.DBSemanticSearchController.prepare_controller_for_collection",
                 return_value=sem,
             ),
             patch("sse_api.engine.models.UserQuery.objects.create") as uq,

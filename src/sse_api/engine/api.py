@@ -48,15 +48,8 @@ from sse_api.engine.controllers.models_logic.generative import (
 from sse_api.engine.controllers.models_logic.embedders_rerankers import (
     EmbeddingModelsConfig,
 )
-from sse_api.engine.models import UserQuery, UserQueryResponse
-from sse_api.engine.controllers.search.semantic import DBSemanticSearchController
 from sse_api.engine.core.multi_collection import (
-    aggregate_results,
-    annotate_results,
-    collection_display_name,
     dedupe_collection_names,
-    detailed_items,
-    shared_search_options,
 )
 
 
@@ -160,112 +153,14 @@ class SearchWithOptions(APIView):
                 response_body=results,
             )
 
-        # A document filter of one collection must not be applied to another
-        # one: only the options shared by all collections travel with every
-        # per-collection search.
-        per_collection_options = shared_search_options(options_dict)
-        max_results = options_dict.get("max_results") or 50
-        try:
-            max_results = int(max_results)
-        except (TypeError, ValueError):
-            max_results = 50
-
-        primary_collection = collections[0]
-        new_query_obj = UserQuery.objects.create(
+        query_response_result = SearchQueryController.new_query_in_collections(
+            query_str=query_str,
+            search_options_dict=options_dict,
+            collections=collections,
             organisation_user=organisation_user,
-            collection=primary_collection,
-            query_str_prompt=query_str,
-            query_options=options_dict,
+            sse_engin_config_path=sse_engin_config_path,
+            ignore_question_lang_detect=ignore_question_lang_detect,
         )
-
-        all_detailed = []
-        all_stats = {}
-        all_template_prompts = []
-        all_structured_results = []
-        score_scales = {}
-
-        for coll in collections:
-            coll_opts = dict(per_collection_options)
-            if hasattr(coll, "apply_search_defaults"):
-                coll_opts = coll.apply_search_defaults(coll_opts)
-
-            sem_db_controller = (
-                DBSemanticSearchController.prepare_controller_for_collection(
-                    collection=coll, sse_engin_config_path=sse_engin_config_path
-                )
-            )
-            coll_results, coll_structured, coll_template_prompts = (
-                sem_db_controller.search_with_options(
-                    question_str=query_str,
-                    search_params=coll_opts,
-                    convert_to_pd=False,
-                    reformat_to_display=True,
-                    ignore_question_lang_detect=ignore_question_lang_detect,
-                    organisation_user=organisation_user,
-                    collection=coll,
-                    user_query=new_query_obj,
-                )
-            )
-            if coll_template_prompts:
-                all_template_prompts.extend(coll_template_prompts)
-            if isinstance(coll_structured, (list, tuple)):
-                for structured in coll_structured:
-                    if isinstance(structured, dict):
-                        tagged = dict(structured)
-                        tagged.setdefault("collection_name", getattr(coll, "name", None))
-                        tagged.setdefault(
-                            "collection_display_name",
-                            collection_display_name(coll),
-                        )
-                        all_structured_results.append(tagged)
-                    else:
-                        all_structured_results.append(structured)
-
-            annotated = annotate_results(
-                coll_results, coll, rename_document=True
-            )
-            all_detailed.extend(detailed_items(annotated))
-            for doc_name, value in (annotated.get("stats") or {}).items():
-                if isinstance(value, dict):
-                    all_stats[doc_name] = dict(value)
-            if isinstance(coll_results, dict) and coll_results.get("score_scale"):
-                score_scales[getattr(coll, "name", str(len(score_scales)))] = (
-                    coll_results["score_scale"]
-                )
-
-        final_detailed_list, final_stats = aggregate_results(
-            all_detailed,
-            all_stats,
-            mode=mode,
-            max_results=max_results,
-        )
-        final_detailed_dict = {
-            str(idx): item for idx, item in enumerate(final_detailed_list)
-        }
-
-        merged_results = {
-            "query": query_str,
-            "stats": final_stats,
-            "detailed_results": final_detailed_dict,
-        }
-        if all_structured_results:
-            merged_results["structured_results"] = all_structured_results
-        if score_scales:
-            merged_results["collection_score_scales"] = score_scales
-
-        query_response = UserQueryResponse.objects.create(
-            user_query=new_query_obj,
-            general_stats_json=final_stats,
-            detailed_results_json=final_detailed_dict,
-            structured_results=all_structured_results or None,
-        )
-
-        query_response_result = {
-            "results": merged_results,
-            "query_response_id": query_response.pk,
-        }
-        if all_template_prompts:
-            query_response_result["template_prompts"] = all_template_prompts
 
         return response_with_status(
             status=True,

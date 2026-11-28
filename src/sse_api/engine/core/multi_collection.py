@@ -98,11 +98,25 @@ def numeric_score(value: Any) -> float:
 def result_score(item: dict) -> float:
     """Relevance used when hits from several collections compete.
 
-    The display results normally carry ``score`` (the reranker overwrites it
-    with its own value).  ``rerank_score`` and ``score_normalized`` are
-    accepted as fallbacks for callers which keep those fields separately.
+    Raw ``score`` values are not comparable between collections: one
+    collection can report cosine similarities while another reports RRF
+    fusion values or FTS scores, so the global cut in
+    :func:`aggregate_results` could keep only the collection with the
+    highest raw scale.  ``score_normalized`` is the same relevance mapped
+    onto ``[0, 1]`` by the collection's own search (see
+    ``normalize_relevance``) and is monotonic in the raw score within a
+    collection, so it preserves the per-collection order while making the
+    cross-collection cut fair.  It wins whenever it is present; raw
+    ``score`` and ``rerank_score`` remain fallbacks for callers which keep
+    neither.  Note there is no flag distinguishing a reranker-rewritten
+    ``score`` from a retrieval one, so an item carrying a stale
+    pre-rerank ``score_normalized`` ranks by the latter; both orderings
+    stay on a common ``[0, 1]`` basis.
     """
-    for key in ("score", "rerank_score", "score_normalized"):
+    normalized = item.get("score_normalized")
+    if normalized is not None:
+        return numeric_score(normalized)
+    for key in ("score", "rerank_score"):
         if item.get(key) is not None:
             return numeric_score(item.get(key))
     return 0.0
