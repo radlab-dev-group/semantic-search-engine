@@ -14,7 +14,7 @@ Wymagania programowe są wspólne dla wszystkich wariantów (minimalnego, optyma
 | **Python** | **3.11+** | Wymagany do uruchomienia `sse_api`, `sse_models`, `sse_tools` oraz `sse_lib`. |
 | **Docker & Docker Compose** | Docker 24+ / Compose v2+ | Zalecane do uruchomienia całego stosu (`docker-compose.yml`: API, PostgreSQL, Milvus, etcd, MinIO, Nginx, RabbitMQ, Celery). |
 | **PostgreSQL** | **12+** (w Compose: `postgres:latest`) | Baza relacyjna dla metadanych, dokumentów, użytkowników, kolekcji oraz wyszukiwania pełnotekstowego (FTS). |
-| **Milvus** | **2.3+** (w Compose: `v3.0.3`) | Baza wektorowa (wymaga `etcd` i `MinIO` lub trybu standalone z wbudowanym etcd). |
+| **Milvus** | **3.0** (Compose przypina `v3.0.3`, `run.sh` uruchamia `v3.0.6`) | Baza wektorowa (wymaga `etcd` i `MinIO` lub trybu standalone z wbudowanym etcd). |
 | **Nginx** | 1.24+ | Reverse proxy z obsługą TLS w środowisku produkcyjnym. |
 | **RabbitMQ + Celery** | RabbitMQ 3.13+, Celery 5.3+ | Opcjonalne (profil `indexing`), wymagane przy asynchronicznym indeksowaniu dużych zbiorów (`ENV_USE_CELERY=1`). |
 | **CUDA / Sterowniki NVIDIA** | **CUDA 11.8 / 12.x** (opcjonalnie) | Wymagane tylko przy akceleracji GPU dla embeddingów, rerankerów i lokalnych modeli LLM. |

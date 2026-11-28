@@ -36,10 +36,12 @@ Three consequences, and the service addresses each:
 
 ## 2. Shape of the API
 
-**One service, two endpoints** — not two services. Embedding and reranking share
-the model catalog, the auth, the batching and the health checks; what differs is
-how much hardware they want, and that is expressed by a **role**, not by a second
-codebase.
+**One service, one catalog, several operations** — not one service per model
+kind. Embedding, reranking and the text operations (tokenize, truncate, chunk,
+denoise, extractive QA) share the model catalog, the auth, the batching and the
+health checks; what differs is how much hardware an operation wants, and that is
+expressed by a **role** (`all`, `embed`, `rerank`, `denoise`, `extractive_qa`),
+not by a second codebase.
 
 | Endpoint | Purpose | Payload |
 |---|---|---|
@@ -167,8 +169,12 @@ Notes:
 
 ## 4. Pointing the engine at it
 
-The engine side lives in `src/sse_api/engine/core/models/backend.py`. Default
-off; when on, `MilvusHandler` delegates both operations.
+The engine side lives in `src/sse_api/engine/core/models/backend.py`.  The
+default is **off**, which keeps the historical single-host behaviour: every
+operation runs on the in-process models, so that host installs
+`requirements-models.txt` as well.  When the service is on, `MilvusHandler`
+delegates embedding and reranking and `ModelBackend` every text operation, and
+no engine host needs the model stack.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -197,7 +203,19 @@ a path that is not in the catalog falls back to its directory name.
   the sort, the score bookkeeping — is untouched.
 * The `torch` / `sentence_transformers` imports moved out of module level for
   the same reason: an engine that delegates inference should not pay to import
-  them.
+  them.  `ModelBackend` (`RemoteBackend` / `LocalBackend`) also answers the
+  text operations: `count_tokens`, `truncate_texts`, `chunk_texts`,
+  `denoise_text` and `extractive_qa` go to `/v1/tokenize`, `/v1/truncate`,
+  `/v1/chunk`, `/v1/denoise` and `/v1/extractive_qa`, with the same circuit
+  breaker and the same local fallback.  The token chunking of the indexed
+  pages is one of them, so an indexing host without the service is the only
+  host which installs the model stack (`DBSemanticSearchController` no longer
+  owns a tokenizer of the embedder).
+* The engine is verified to import **without** the model stack:
+  `src/sse_api/engine/tests/test_import_boundaries.py` imports it in a process
+  where `torch`, `transformers` and `sentence-transformers` raise
+  `ImportError`.  A deployment may therefore run the API and the indexing
+  worker on `requirements.txt` alone.
 
 ### Failure behaviour
 

@@ -28,6 +28,7 @@ NLP tasks.*
 9. [Search API](#search-api)
     - [REST Endpoints](#rest-endpoints)
     - [Search Options & Filters](#search-options--filters)
+    - [Searching several collections](#searching-several-collections)
     - [Query Templates & Grammar](#query-templates--grammar)
 10. [Conversational RAG (Chat) Service](#conversational-rag-chat-service)
     - [Chat Lifecycle](#chat-lifecycle)
@@ -126,6 +127,7 @@ semantic-search-engine/
 │   │   ├── system/               # Organisation & user model
 │   │   ├── authorization/        # Keycloak / OAuth integration
 │   │   └── content_supervisor/   # Web content sanitisation
+│   ├── sse_models/               # Standalone model service (embed, rerank, tokenize, …)
 │   └── sse_tools/                # Standalone CLI tools
 │       ├── admin/                # Users, organisations, collections
 │       ├── evaluation/           # Dataset generators & search evaluators
@@ -140,11 +142,13 @@ semantic-search-engine/
 ├── nginx/                        # Reverse‑proxy configuration
 ├── Dockerfile
 ├── docker-compose.yml
-├── requirements.txt              # Server runtime dependencies
+├── requirements.txt              # Server runtime dependencies (no model stack)
+├── requirements-models.txt       # Model service dependencies (torch + transformers)
 ├── requirements-dev.txt          # Tests, linters, type checkers
 ├── pyproject.toml                # Build + tool configuration (black, mypy, bandit, pylint)
 ├── setup.cfg                     # flake8 options
-├── run.sh                        # One‑command local startup
+├── run.sh                        # One‑command local startup (`./run.sh models` runs the model service)
+├── run-models.sh                 # Launcher of the model service on its own
 ├── check-dev.sh                  # Local quality gate
 └── README.md                     # <-- you are reading this file!
 ```
@@ -158,7 +162,7 @@ semantic-search-engine/
 | **Python**                   | 3.11 (rc1 acceptable) | All scripts and Django run on 3.11+.                                                             |
 | **pip**                      | latest                | To install dependencies from `requirements.txt`.                                                 |
 | **PostgreSQL**               | 12+                   | Relational store for documents, users, collections.                                              |
-| **Milvus**                   | 2.3+                  | Vector database for semantic embeddings.                                                         |
+| **Milvus**                   | 3.0                   | Vector database for semantic embeddings (`./run.sh` runs `milvusdb/milvus:v3.0.6`).             |
 | **Django**                   | 4.x                   | Core web framework for the API layer.                                                            |
 | **boto3**                    | any                   | Required only if you enable AWS S3 storage.                                                      |
 | **radlab_data** package      | ≥ 0.0.4 (PyPI)        | Reads and splits the uploaded files during indexing (light core: no `torch` / `transformers` at import time — see below).  |
@@ -269,6 +273,7 @@ Configuration files live under the `configs/` directory. The most important ones
 | `configs/rerankers.json`         | Registry of cross‑encoder reranker models (paths, device, `max_model_length`). |
 | `configs/generative-models.json` | Mapping of generative model names to LLMRouter instances.                |
 | `configs/query-templates.json`   | Definition of query‑template grammars and per‑template metadata filters. |
+| `configs/models.json`            | Denoiser and extractive‑QA models served by `sse_models` (name, path, device). |
 
 ### Django Settings
 
@@ -440,8 +445,6 @@ to the answer, not to the repetition. A merged passage keeps the identity
 of its first part (`text_id`, `char_start`) and the widest span it can
 prove; in a conversational answer the passages — not the chunks — carry
 the citation numbers.
-
-### Environment Variables (summary)
 
 ### Environment Variables (summary)
 
@@ -733,7 +736,8 @@ each app.
 | `POST` | `/api/new_collection/`         | Create a new document collection (embedder, reranker, index type, chunking).    |
 | `GET`  | `/api/collections/`            | List collections visible to the user, with the counters of their documents.      |
 | `POST` | `/api/upload_and_index_files/` | Upload files (multipart) and trigger indexing.                                  |
-| `POST` | `/api/search_with_options/`    | Perform a **Hybrid Search** (vector + text) with rich filtering options.        |
+| `POST` | `/api/add_and_index_texts/`    | Index raw texts (no file, `texts[]`) into a collection.                          |
+| `POST` | `/api/search_with_options/`    | Perform a **Hybrid Search** (vector + text) with rich filtering options, in one collection (`collection_name`) or in several of them (`collection_names`, see [Searching several collections](#searching-several-collections)). |
 | `POST` | `/api/update_knowledge_quality/` | Owner-only monotonic knowledge quality counters; updates existing document metadata without re-embedding. |
 | `POST` | `/api/generative_answer/`      | Generate a RAG answer for a previously stored query response (optionally with numbered `citations`). |
 | `POST` | `/api/rewrite_query/`          | Rewrite a follow-up question into a standalone retrieval query.                 |
@@ -756,7 +760,9 @@ each app.
 | `GET`  | `/api/chats/`                  | Retrieve all chats for the current user.                                        |
 | `POST` | `/api/add_user_message/`       | Append a user message to a chat, optionally run RAG and return assistant reply. |
 | `POST` | `/api/save_chat/`              | Mark a chat as saved and optionally set it to read‑only.                        |
-| `GET`  | `/api/get_chat_by_hash/`       | Retrieve a saved chat by its hash (read‑only).                                  |
+| `POST` | `/api/new_chat/`               | Create a chat, optionally scoped to one (`collection_name`) or several collections (`collection_names`). |
+| `POST` | `/api/delete_chat/`            | Delete chats (`chat_id` / `chat_ids[]`) with their messages and RAG states.      |
+| `GET`  | `/api/get_chat_by_hash/`       | Retrieve a saved chat by its hash (read‑only), with `collection_names` and `multi_collection_mode` when the chat is scoped to several collections. |
 
 All endpoints require an **Authorization** header (`Token <jwt>`), unless `ENV_PUBLIC_API_AVAILABLE` is set.
 
@@ -1053,6 +1059,7 @@ The `search_with_options` endpoint expects a JSON payload with:
 ```json
 {
   "collection_name": "MyCollection",
+  "collection_names": ["MyCollection"],
   "query_str": "Jakie są najnowsze regulacje podatkowe?",
   "options": {
     "hybrid_search": true,
@@ -1175,8 +1182,9 @@ The response contains:
   The cumulative `score_weighted_scaled` of the top documents drives
   `percentage_rank_mass` in the generative options, so it stays a proper
   percentage of the total relevance mass.
-  `stats` also carries `similarity`, the mean cosine of the document's hits
-  (``null`` for a hybrid search, see below).
+  `stats` also carries `similarity`, the mean cosine similarity of the
+  document's hits over the chunks the vector leg returned (``null`` when no
+  hit of the document has a cosine, see below).
 - `detailed_results` – list of matching chunks with left/right context.
   Each chunk has:
   - `score` – the score that **ordered** the results. Its meaning depends on
@@ -1185,17 +1193,17 @@ The response contains:
     | `score_scale` | `score` is |
     | --- | --- |
     | `cosine` | cosine similarity of the vector search (`hybrid_search` off) |
-    | `rrf` | Reciprocal Rank Fusion value from the hybrid search (small, around `1 / (60 + rank)` per list) |
+    | `rrf` | weighted Reciprocal Rank Fusion value from the hybrid search (small, around `dense_weight / (rrf_k + rank)` per list) |
     | `reranker` | cross-encoder logit |
 
     So a well-matched chunk of a hybrid search may show `score: 0.03` — that
     is a top fused rank, not a low similarity.
   - `score_normalized` – the same relevance on the `[0, 1]` scale,
     comparable across pipelines;
-  - `similarity` – cosine similarity of the chunk; present (not `null`)
-    only when the vector search is the single ranking criterion
-    (`hybrid_search` off). In hybrid mode the ranking comes from the fused
-    ranks and full-text-only chunks have no similarity at all.
+  - `similarity` – cosine similarity of the chunk. The cosine is a fact
+    about the chunk and the query, not about the leg which found it, so it
+    survives the fusion of a hybrid search; only a chunk which the
+    full-text leg alone found carries `null`.
   - `text_id` / `document_id` – identifiers of the chunk and its document, the
     same `text_id` `document_content` takes to open the chunk;
   - `char_start` / `char_end` – position of the chunk in the preview page of
@@ -1206,6 +1214,73 @@ The response contains:
 - `detailed_results` – list of matching chunks with left/right context.
 - `structured_results` – optional structured output generated by a template that requests it.
 - `template_prompts` – any system prompts extracted from the used templates (useful for LLM instruction).
+
+### Searching several collections
+
+`POST search_with_options` answers for **one or several collections at once**.
+`collection_name` still names one collection and keeps the traditional
+response; `collection_names` takes a list (a JSON-encoded list in a form body,
+a single unquoted name is read as a one-item list).  Every collection of the
+selection is checked against the organisation user — a name the caller may not
+read refuses the whole request with `COLLECTION_ACCESS_DENIED` instead of
+quietly shrinking the scope.
+
+```json
+{
+  "collection_names": ["hr", "finance"],
+  "query_str": "Ile dni urlopu przysługuje pracownikowi?",
+  "options": {"max_results": 10, "multi_collection_mode": "global_limit"}
+}
+```
+
+`options.multi_collection_mode` (also accepted as a top-level form field)
+selects the aggregation:
+
+| Mode | Result |
+|------|--------|
+| `global_limit` (default) | the hits of every collection are ranked together and cut off at `options.max_results`; the RAG context does not grow with the number of collections |
+| `per_collection` | every collection contributes up to `options.max_results` hits, so `N` collections can return `N × max_results` |
+
+- **Provenance** — every hit carries `collection_name`,
+  `collection_display_name` and `original_document_name`, and its
+  `document_name` is prefixed with the collection it came from
+  (`[Kolekcja B] doc_b1.pdf`), so two collections may hold a document of the
+  same file name without the citations becoming ambiguous.  A
+  single-collection search is tagged with its provenance too, but keeps the
+  plain document names.
+- **Comparable scores** — raw scores are not comparable between collections
+  (cosine similarity, RRF values and full-text scores are different scales),
+  so the global cut ranks by `score_normalized`, the relevance each
+  collection mapped onto `[0, 1]`, with `score` and `rerank_score` as
+  fallbacks.
+- **`stats`** are restricted to the documents which survived the cut and
+  `score_weighted_scaled` is recomputed globally, so the shares still sum up
+  to `1.0` and `percentage_rank_mass` of the generative options stays a
+  proper percentage.
+- **Filters bound to one collection** (`categories`, `documents`,
+  `documents_names`, `relative_paths`, `relative_path_contains`,
+  `metadata_filters`, `metadata_filter_groups`, `templates`,
+  `only_template_documents`, `use_and_operator`) are not forwarded: the same
+  document rarely exists in every collection, so forwarding them would
+  silently silence the other ones.  Each collection still applies its saved
+  search profile.
+- The whole selection and the mode are stored in `UserQuery.query_options`
+  (the `UserQuery` row belongs to the first collection, the schema has a
+  single collection FK), and `search_history` / `get_search_history` answer
+  with `collection_names` and `multi_collection_mode` next to
+  `collection_name`.  The per-collection `score_scale` is reported as
+  `collection_score_scales`.
+- A **generative answer** over several collections is forced into the
+  numbered RAG mode: a citation instruction for a multi-collection context is
+  appended to the system prompt, the answer carries `[1]`, `[2]`… and
+  `citations` list the number, collection, document and page of every source.
+  An older answer written with the legacy `[[Kolekcja: X] dokument.pdf]`
+  style still gets a source list, derived from the same chunks that built the
+  context.
+
+The chat endpoints take the same two parameters (`new_chat`,
+`add_user_message`), remember the selection in the search options of the
+chat, and answer `get_chat_by_hash` with the scope of the chat.
 
 ### Query Templates & Grammar
 
@@ -1230,12 +1305,12 @@ content supervision, and integrates with generative models.
 
 ### Chat Lifecycle
 
-1. **Create a new chat** – `POST /api/new_chat/` (optional collection and search options).
+1. **Create a new chat** – `POST /api/new_chat/` (optional `collection_name` or `collection_names[]`, `multi_collection_mode` and search options; the selection is saved on the chat).
 2. **Send a user message** – `POST /api/add_user_message/` with `chat_id`, `user_message`, and generation options.
 3. **System processes the message**:
     - Detects whether the message is a RAG query (`user_msg_is_rag_question` flag).
     - Optionally extracts an explicit question (`pytanie:`) and/or instruction.
-    - Runs the **semantic search** using the collection linked to the chat (or the global default).
+    - Runs the **semantic search** using the collections linked to the chat (all of them for a multi-collection chat, or the global default).
     - If `use_rag_supervisor` is enabled, the system creates a `RAGMessageState` linking the query, response, and
       generated answer.
     - If `use_content_supervisor` is enabled, URLs in the user text are fetched and their content added to the prompt.
@@ -1269,7 +1344,10 @@ the previous answers:
   previous sources; the reply reports `answer_source: "history"` (otherwise
   `"rag"`, or `"llm_fallback"` when no answer was stored).
 - A change of collection or search scope stops reusing turns from another
-  scope; deleted, disabled or changed sources are not used again.
+  scope; deleted, disabled or changed sources are not used again.  A chat
+  scoped to several collections keeps its memory while the query lands in any
+  of them, and two selections of the same collections — differing only in
+  order or duplicates — are one scope.
 
 ### Content Supervisor
 
@@ -1333,6 +1411,12 @@ with SSEClient("http://localhost:8271", token="...") as client:
         number_of_overlap_tokens=0,
     )
 
+    client.set_collection_options(
+        "my_docs",
+        search_options={"max_results": 20, "dense_weight": 0.6, "lexical_weight": 0.4},
+        generative_model="radlab/pLLama-3-8B-DPO-L",
+    )
+
     found = client.search("my_docs", "data retention policy", SearchOptions(max_results=20))
     answer = client.generate_answer(
         found.query_response_id,
@@ -1352,8 +1436,10 @@ and leave both keys out of the indexing calls; `client.embedders_info()` reports
 (`overlap >= chunk`) raises `SSEValueError` before the request goes out.
 `percentage_rank_mass` of `generate_answer` stays required.
 
-- **Coverage**: collections, file and raw-text indexing, hybrid search, RAG answers and their ratings, embedder/reranker/
-  generative model listings, chats, and authentication (static token, username/password login, Keycloak code exchange).
+- **Coverage**: collections (including their search / RAG profile with `set_collection_options`), file and raw-text
+  indexing, hybrid search, RAG answers and their ratings, knowledge-quality votes (`rate_knowledge`), the
+  `document_content` preview, embedder/reranker/generative model listings, chats (with `delete_chat`), and
+  authentication (static token, username/password login, Keycloak code exchange).
 - **API quirks encoded once**: `options`/`query_options`/`indexing_options` sent as JSON strings where the views call
   `json.loads()`, `files[]`/`texts[]` form fields, endpoint paths without a trailing slash, and the
   `{"status": false, "errors": [...]}` envelope translated into typed exceptions (`SSEAPIError`,

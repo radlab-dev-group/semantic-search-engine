@@ -219,6 +219,25 @@ czemu historia wyszukiwań nie traci informacji o zasięgu zapytania.
 }
 ```
 
+Kolejność scalania w `global_limit` nie opiera się na surowym `score`:
+podobieństwo cosine, wartość RRF i wynik wyszukiwania pełnotekstowego to różne
+skale, więc trafienia są porównywane po `score_normalized` (rzutowanym na
+`[0, 1]` przez wyszukiwanie **każdej** kolekcji), a `score` i `rerank_score`
+zostają jedynie jako wartości zapasowe. `stats` zawierają wyłącznie dokumenty,
+które przeszły odcięcie, a ich `score_weighted_scaled` jest liczone od nowa
+globalnie (suma nadal wynosi `1.0`); fragment, którego dokument nie ma wiersza
+w `stats`, dostaje go, bo generowanie wybiera dokumenty właśnie z `stats`.
+Kolekcja, do której użytkownik nie ma dostępu, przerywa całe żądanie
+(`COLLECTION_ACCESS_DENIED`) zamiast po cichu zawężać zasięg. Wybór jednej
+kolekcji w `collection_names` zachowuje się jak dawne `collection_name`.
+
+Ta sama para parametrów działa w `new_chat` i `add_user_message`: zasięg jest
+zapisywany w opcjach czatu, a `get_chat_by_hash` zwraca `collection_names` i
+`multi_collection_mode`. Pamięć rozmowy (`scoped_history`) uznaje turę za
+własną, gdy zapytanie trafiło w **którąkolwiek** z wybranych kolekcji; dwie
+selekcje tych samych kolekcji (różniące się kolejnością lub duplikatami) to
+jeden zasięg.
+
 W polu `stats` (statystyki na poziomie dokumentu) każdy wynik z chunka jest
 najpierw normalizowany do przedziału `[0, 1]` -- w zależności od etapu
 wyszukiwania jest to podobieństwo cosine, wartość RRF lub logit
@@ -542,6 +561,30 @@ client.embedders_info()  # vector_size, device, max_model_length
 `IndexingOptions` wysyła klucze fragmentowania tylko wtedy, gdy zostały ustawione,
 a `Collection.chunking` / `Collection.strict_chunking` odczytują ustawienia
 kolekcji z `metadata_json`.
+
+Profil kolekcji i ocena wiedzy mają własne metody klienta:
+
+```python
+saved = client.set_collection_options(
+    "my_docs",
+    search_options={"dense_weight": 0.6, "lexical_weight": 0.4, "rrf_k": 60},
+    generative_model="radlab/pLLama-3-8B-DPO-L",
+    temperature=0.2,
+)
+saved.default_search_options, saved.default_generation_options
+
+client.rate_knowledge("my_docs", "regulamin.pdf", "good")
+collection = client.get_collection("my_docs")  # ten sam profil, odczytany z GET collections
+```
+
+`set_collection_options` zmienia dokładnie te klucze, które podano, i zwraca
+kolekcję odczytaną po zmianie; `rate_knowledge` wysyła głos `"good"` / `"bad"`
+do `update_knowledge_quality`, gdzie licznik rośnie monotonicznie (powtórzony
+głos nie cofa licznika). `Collection.default_search_options`,
+`default_generation_options` i `default_generative_model` udostępniają profil
+zapamiętany na kolekcji, a `SearchOptions` zna `dense_weight`,
+`lexical_weight`, `rrf_k`, `min_similarity`, `max_chunks_per_document` i
+`metadata_filter_groups`.
 
 ### Liczniki dokumentów kolekcji
 

@@ -88,6 +88,28 @@ All endpoints use the common decorators:
 - `sse_lib.send_chat_message` continues to pass an explicit `collection_name`; its
   required collection argument and response envelope are unchanged.
 
+#### Several collections
+
+- `new_chat` and `add_user_message` accept **`collection_names`** (a list, or a
+  JSON string) and **`multi_collection_mode`** (`per_collection` /
+  `global_limit`, default `global_limit`) next to `collection_name`.  The
+  selection is saved in `chat.search_options`, and a message which names nothing
+  explicitly keeps searching the collections saved on the chat (then its primary
+  `collection`).
+- The first collection of the selection owns the chat FK; `MessageLogicController`
+  receives the whole list (`collections=`), applies the generation profile and the
+  search profile of the first one, and runs the retrieval through
+  `SearchQueryController.new_query_in_collections()`.  Each collection applies its
+  own saved search defaults inside that query.
+- `get_chat_by_hash` answers with `collection_names` and
+  `multi_collection_mode` for such a chat, next to `collection_name`.
+- The RAG memory is scoped to the selection: `scoped_history` accepts a turn which
+  landed in **any** of the selected collections, and two selections of the same
+  collections — differing only in order or duplicates — are one scope.
+- A multi-collection answer is forced into the numbered RAG mode by the engine
+  (`system_prompt_with_enumerated_documents`), so `citations` carries the
+  collection, document and page of every source.
+
 ### Typical Conversation Flow
 
 1. **Start a Chat** – `POST /api/<version>/new_chat/` → receives a new `chat_id` (or hash after saving).

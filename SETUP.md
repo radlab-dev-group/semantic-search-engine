@@ -5,6 +5,8 @@
 > In sync with the current code (service in `src/sse_api/`). The top-level `README.md` describes the **old**
 > file layout — skip it.
 > Most faithful source: `src/sse_api/README.md` + the code itself (`*/urls.py`, `configs/`, `initialize.sh`, `run-api.sh`).
+> The engine no longer installs the model stack: inference lives in `src/sse_models` (see §5a and
+> `src/sse_models/README.md`).
 
 ## ⚡ Quick start (TL;DR)
 
@@ -33,8 +35,12 @@ Step-by-step details below. Search computes **cosine similarity** (see §11).
   **port 5471**.
 - **Milvus 2.3+** — host `localhost`, **port 19530** (+19121), db `sse_backend_engine`, `sse_user`/`sse_password`.
 - **ML models** (paths from `configs/`) — embedders (`embedders.json`), reranker `radlab/polish-cross-encoder`
-  (`rerankers.json`), denoiser `radlab/polish-denoiser-t5-base` (`models.json`). Most of them live locally under
-  **`/mnt/data2/llms/models/...`** (they must exist; the denoiser uses `cuda:0`).
+  (`rerankers.json`), denoiser `radlab/polish-denoiser-t5-base` and the extractive-QA model (`models.json`).
+  Most of them live locally under **`/mnt/data2/llms/models/...`** and must exist **on the model host**
+  (`sse_models`); the engine host needs none of them unless it runs the in-process fallbacks.  The `device` of
+  every entry is a per-model torch device string (`cpu`, `cuda:0`, …) — the shipped
+  `configs/embedders.json` / `configs/rerankers.json` point at `cpu` because the models are served by the
+  service, which reads the same files; set the GPU there if you want the service to use it.
 - **Optional** **LLM router** (RAG/chat only) — `LLM_ROUTER_API` + a model (`generative-models.json`).
 
 > **Search-only works without the LLM router/DeepL/OpenAI.** RAG/chat require the router + generative models.
@@ -50,8 +56,13 @@ cd src/sse_api
 ./initialize.sh dep     # pip install llm-router (radlab-data comes with requirements.txt)
 ```
 
-Key packages: `django`, `djangorestframework`, `transformers`, `torch`, `sentence_transformers`, `spacy`,
-`pymilvus`, `psycopg2-binary`, `openai`, `deepl`, `huggingface_hub`.
+Key packages of the **engine**: `django`, `djangorestframework`, `pymilvus>=3.0`, `psycopg2-binary`,
+`radlab-data>=0.0.4`, `celery`, `gunicorn`, `openai`, `deepl`, `huggingface_hub`, `fasttext-langdetect`.
+`requirements.txt` carries **no** `torch`, `transformers`, `sentence-transformers`, `sentencepiece` or
+`spacy` — every inference operation (embedding, reranking, tokenization, truncation, denoising, extractive
+QA, token chunking) is served over HTTP by `src/sse_models`, installed from `requirements-models.txt` on
+the model host (§5a).  A single-host deployment which wants the in-process fallbacks installs both files:
+`pip install -r requirements.txt -r requirements-models.txt` and keeps `SSE_MODEL_SERVICE_ENABLED=0`.
 
 ## 3. Start PostgreSQL
 
@@ -87,7 +98,7 @@ docker run -d --name milvus-standalone \
   -e COMMON_STORAGETYPE=local \
   -v milvus_data:/var/lib/milvus \
   -p 19530:19530 -p 19121:19121 \
-  milvusdb/milvus:v3.0.3 \
+  milvusdb/milvus:v3.0.6 \
   milvus run standalone
 ```
 
@@ -105,6 +116,33 @@ and re-create and re-index the collections after the upgrade.
 - Set `LLM_ROUTER_API` and, when authentication is enabled, `LLM_ROUTER_TOKEN` in `.env`.
 - Model as defined in `configs/generative-models.json` (`google/gemma-4-12b-it` → `localhost:8080`).
 - `OPENAI_API_KEY`/`DEEPL_AUTH_KEY` (placeholders in `run-api.sh`) — only when using those backends.
+
+## 5a. (Optional, recommended) Model service — `src/sse_models`
+
+Embedding, reranking, token counting, truncation, denoising, extractive QA and the token chunking of the
+indexed pages can run on a separate host:
+
+```bash
+pip install -r requirements-models.txt      # torch + transformers + fastapi, no Django
+./run.sh models                             # or ./run-models.sh, or python -m sse_models
+# default: http://0.0.0.0:8280, role "all"
+```
+
+Point the engine at it in `.env`:
+
+```bash
+SSE_MODEL_SERVICE_ENABLED=1
+SSE_MODEL_SERVICE_URL=http://<model-host>:8280
+SSE_MODEL_SERVICE_TOKEN=
+SSE_MODEL_SERVICE_FALLBACK_LOCAL=1   # degrade to in-process models when the service is down
+```
+
+Endpoints: `POST /v1/embed`, `/v1/rerank`, `/v1/tokenize`, `/v1/truncate`, `/v1/denoise`,
+`/v1/extractive_qa`, `/v1/chunk`.  Roles (`SSE_MODELS_ROLE`): `all`, `embed`, `rerank`, `denoise`,
+`extractive_qa`.  A failing service never fails a search: the engine opens a circuit breaker
+(`SSE_MODEL_SERVICE_FAILURE_THRESHOLD` / `SSE_MODEL_SERVICE_COOLDOWN_SECONDS`) and falls back to the
+in-process models, or to a plain answer.  When `SSE_MODEL_SERVICE_ENABLED=1` and token chunking is used,
+the indexing host needs no model at all.  Details: `src/sse_models/README.md`.
 
 ## 6. Database initialization + account + templates
 
@@ -166,7 +204,14 @@ curl -X POST http://localhost:8271/api/search_with_options \
        "options":{"max_results":20,"rerank_results":true,"hybrid_search":true}}'
 ```
 
+# 4) The same search in two collections (merged, capped by max_results)
+curl -X POST http://localhost:8271/api/search_with_options \
+  -H "Authorization: Token $TOKEN" -H "Content-Type: application/json" \
+  -d '{"collection_names":["my_docs","other_docs"],"query_str":"data retention policy",
+       "options":{"max_results":10,"multi_collection_mode":"global_limit"}}'
+
 RAG/chat (requires the router): `POST /api/generative_answer`, `POST /api/new_chat`, `POST /api/add_user_message`.
+The saved profile of a collection: `POST /api/set_collection_options` (`search_options`, `generation_options`).
 
 > ⚠️ `src/sse_api/README.md` shows collection creation under `POST /api/collections/`, but in the code **creation** is
 > `api/new_collection`, while `api/collections` is **listing** (GET). When calling the API, rely on `*/urls.py`.
@@ -184,7 +229,9 @@ RAG/chat (requires the router): `POST /api/generative_answer`, `POST /api/new_ch
 ## 10. Common "gotchas"
 
 - Run the scripts **from the repository root**.
-- The models under `/mnt/data2/llms/models/...` must exist; the denoiser runs on `cuda:0` (check the GPU,
+- The models under `/mnt/data2/llms/models/...` must exist **where they are loaded**: on the model host when
+  `SSE_MODEL_SERVICE_ENABLED=1`, in the engine process only for the in-process fallback.  The denoiser and the
+  QA model of `configs/models.json` run on the `device` declared there (check the GPU,
   `CUDA_VISIBLE_DEVICES=0`).
 - Ports: **PG 5471**, **Milvus 19530/19121**, **API 8271** — avoid collisions.
 - `prepare_semantic_db.py` reads `./configs/milvus_config.json` by default (which is why `initialize.sh semantic`
