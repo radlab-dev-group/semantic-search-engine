@@ -80,11 +80,19 @@ class MessageLogicController:
         sse_engin_config_path: str,
         last_questions_to_query: int = -1,
         system_prompt: str or None = None,
+        collections: list[CollectionOfDocuments] | None = None,
     ) -> (str, List[Message], MessageState, float | None):
+        collection_list = (
+            list(collections)
+            if collections is not None
+            else ([collection] if collection is not None else [])
+        )
+        primary_collection = collection_list[0] if collection_list else collection
         gen_assistant_msg_str, message_state = self._prepare_message_state(
             user_message=last_user_message,
             history=history,
-            collection=collection,
+            collection=primary_collection,
+            collections=collection_list,
             organisation_user=organisation_user,
             options=options,
             sse_engin_config_path=sse_engin_config_path,
@@ -169,23 +177,37 @@ class MessageLogicController:
         ignore_question_lang_detect: bool = True,
         last_questions_to_query: int = -1,
         system_prompt: str or None = None,
+        collections: list[CollectionOfDocuments] | None = None,
     ) -> RAGMessageState | None:
-        if collection is None:
+        collection_list = (
+            list(collections)
+            if collections is not None
+            else ([collection] if collection is not None else [])
+        )
+        if not collection_list:
             return None
+        primary_collection = collection_list[0]
+        is_multi = len(collection_list) > 1
 
         instruction_str = self._extract_instruction_from_message(message)
         options = dict(message.options or {})
         options.setdefault("system_prompt_with_enumerated_documents", True)
         # The collection decides what the message does not say: the model
         # which answers about it and its sampling parameters.
-        if hasattr(collection, "apply_generation_defaults"):
-            options = collection.apply_generation_defaults(options)
-        if hasattr(collection, "apply_search_defaults"):
-            search_options = collection.apply_search_defaults(message.search_options)
+        if hasattr(primary_collection, "apply_generation_defaults"):
+            options = primary_collection.apply_generation_defaults(options)
+        if is_multi:
+            # Each collection applies its own saved search defaults inside the
+            # multi-collection query; the stored scope stays what the user chose.
+            search_options = dict(message.search_options or {})
+        elif hasattr(primary_collection, "apply_search_defaults"):
+            search_options = primary_collection.apply_search_defaults(
+                message.search_options
+            )
         else:
             search_options = message.search_options
         rag_context, previous_rag = self._prepare_rag_memory(
-            message, history, collection
+            message, history, collection_list
         )
         history_only = bool(
             rag_context["history"]
@@ -236,14 +258,24 @@ class MessageLogicController:
                 return None
 
         # Add new query to DB
-        query_db_results_dict = SearchQueryController.new_query(
-            query_str=question_str,
-            search_options_dict=search_options,
-            collection=collection,
-            organisation_user=organisation_user,
-            sse_engin_config_path=sse_engin_config_path,
-            ignore_question_lang_detect=ignore_question_lang_detect,
-        )
+        if is_multi:
+            query_db_results_dict = SearchQueryController.new_query_in_collections(
+                query_str=question_str,
+                search_options_dict=search_options,
+                collections=collection_list,
+                organisation_user=organisation_user,
+                sse_engin_config_path=sse_engin_config_path,
+                ignore_question_lang_detect=ignore_question_lang_detect,
+            )
+        else:
+            query_db_results_dict = SearchQueryController.new_query(
+                query_str=question_str,
+                search_options_dict=search_options,
+                collection=primary_collection,
+                organisation_user=organisation_user,
+                sse_engin_config_path=sse_engin_config_path,
+                ignore_question_lang_detect=ignore_question_lang_detect,
+            )
 
         user_response = SearchQueryController.get_user_response_by_id(
             query_response_id=query_db_results_dict["query_response_id"],
@@ -282,10 +314,17 @@ class MessageLogicController:
         return rag_state
 
     @staticmethod
-    def _prepare_rag_memory(message, history, collection):
+    def _prepare_rag_memory(message, history, collections):
+        collection_list = (
+            list(collections)
+            if isinstance(collections, (list, tuple))
+            else ([collections] if collections is not None else [])
+        )
+        collection_ids = [getattr(coll, "pk", None) for coll in collection_list]
+        collection_ids = [pk for pk in collection_ids if pk is not None]
         _, registry, _ = build_memory(history, max_turns=0)
         selected_history, previous_rag = scoped_history(
-            history, getattr(collection, "pk", None), message.search_options
+            history, collection_ids, message.search_options
         )
 
         options = message.options or {}
@@ -302,7 +341,7 @@ class MessageLogicController:
             chunks = list(
                 DocumentPageText.objects.filter(
                     id__in=[source.get("text_id") for source in sources],
-                    page__document__collection=collection,
+                    page__document__collection_id__in=collection_ids,
                     page__document__use_in_search=True,
                 ).select_related("page__document")
             )
@@ -441,13 +480,20 @@ class MessageLogicController:
         sse_engin_config_path,
         last_questions_to_query: int = -1,
         system_prompt: str or None = None,
+        collections: list[CollectionOfDocuments] | None = None,
     ) -> (str | None, MessageState | None):
+        collection_list = (
+            list(collections)
+            if collections is not None
+            else ([collection] if collection is not None else [])
+        )
         rag_state = None
         if options.get("use_rag_supervisor", False):
             rag_state = self._prepare_rag_supervisor_state(
                 message=user_message,
                 history=history,
-                collection=collection,
+                collection=collection_list[0] if collection_list else collection,
+                collections=collection_list,
                 organisation_user=organisation_user,
                 sse_engin_config_path=sse_engin_config_path,
                 user_msg_is_rag_question=options.get(
