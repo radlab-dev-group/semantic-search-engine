@@ -34,34 +34,60 @@ from sse_api.engine.controllers.search.semantic import (
 
 
 #: The RAG context of a multi-collection search carries collection-prefixed
-#: document names.  The router must be told explicitly to keep that prefix in
-#: its citations, otherwise the model tends to shorten ``[HR] regulamin.pdf``
-#: to ``regulamin.pdf`` and the origin of a claim is lost.
+#: document names.  The numbered RAG mode is preferred: the answer contains
+#: compact clickable references such as ``[1]`` and the collection / document
+#: details stay in the source list rendered by the UI.
 MULTI_COLLECTION_CITATION_INSTRUCTION = (
-    "Kontekst pochodzi z wielu kolekcji. Po każdym zdaniu opartym na dokumentach "
-    "podaj w nawiasie kwadratowym kolekcję i dokument, z którego pochodzi "
-    "informacja, np. [[Kolekcja: HR] regulamin.pdf]. Zachowaj pełną nazwę "
-    "dokumentu z prefiksem kolekcji i cytuj wyłącznie dokumenty z kontekstu."
+    "Kontekst pochodzi z wielu kolekcji. Jeśli dostępne są ponumerowane "
+    "fragmenty, cytuj wyłącznie ich numery w nawiasach kwadratowych, np. [1] "
+    "lub [1][2]. Nie wypisuj w treści nazw dokumentów ani kolekcji. "
+    "Cytuj wyłącznie numery źródeł z kontekstu."
 )
 MULTI_COLLECTION_ENUMERATED_INSTRUCTION = (
-    "Kontekst pochodzi z wielu kolekcji. Cytuj każdy wykorzystany fragment "
-    "jego numerem w nawiasie kwadratowym, np. [1], i przy każdej informacji "
-    "wymień także kolekcję źródłową, np. [Kolekcja: HR]. Nie usuwaj prefiksu "
-    "kolekcji z nazw dokumentów."
+    "Kontekst pochodzi z wielu kolekcji. Po każdym zdaniu opartym na "
+    "fragmentach podaj wyłącznie numery wykorzystanych źródeł w nawiasach "
+    "kwadratowych, np. [1] lub [1][2]. Nie wypisuj w treści odpowiedzi nazw "
+    "dokumentów ani kolekcji; pełne źródła są widoczne w liście cytowań. "
+    "Cytuj tylko numery istniejących fragmentów."
 )
+
+
+def _result_items(search_results):
+    """Normalise a stored results mapping / list into an iterable of dicts."""
+    if isinstance(search_results, dict):
+        return list(search_results.values())
+    return list(search_results or [])
+
+
+def is_multi_collection_context(search_results) -> bool:
+    """Whether a stored response actually came from more than one collection.
+
+    Single-collection responses are annotated with provenance too, but they
+    must keep their traditional answer and citation style.  A prefixed
+    ``document_name`` is the strongest signal; several distinct collection ids
+    also counts, even for an older response which did not rename documents.
+    """
+    collections = set()
+    prefixed = False
+    for item in _result_items(search_results):
+        if not isinstance(item, dict):
+            continue
+        coll = item.get("collection_name") or item.get("collection_display_name")
+        if coll:
+            collections.add(str(coll))
+        original = item.get("original_document_name")
+        document = item.get("document_name")
+        if original and document and str(document) != str(original):
+            prefixed = True
+    return len(collections) > 1 or prefixed
 
 
 def has_collection_provenance(search_results) -> bool:
     """Whether any fragment of a stored response knows its collection."""
-    items = (
-        search_results.values()
-        if isinstance(search_results, dict)
-        else (search_results or [])
-    )
     return any(
         isinstance(item, dict)
         and (item.get("collection_name") or item.get("collection_display_name"))
-        for item in items
+        for item in _result_items(search_results)
     )
 
 
@@ -69,7 +95,7 @@ def collection_citation_instruction(
     search_results, system_prompt_with_enumerated_documents: bool
 ) -> str | None:
     """Citation instruction for a multi-collection RAG context, if needed."""
-    if not has_collection_provenance(search_results):
+    if not is_multi_collection_context(search_results):
         return None
     return (
         MULTI_COLLECTION_ENUMERATED_INSTRUCTION
@@ -376,7 +402,7 @@ class GenerativeModelControllerApi:
                     response_metadata["answer_source"] = (
                         "history" if rag_context["history_only"] else "rag"
                     )
-            elif has_collection_provenance(search_results):
+            elif is_multi_collection_context(search_results):
                 # The legacy prompt has no numbered fragments, but the UI
                 # still needs a source list with the collection of each cited
                 # document.  Derive it from the same chunks that built the
@@ -686,6 +712,15 @@ class GenerativeModelController:
         UserQueryResponseAnswer | None
             The newly created answer record, or ``None`` on failure.
         """
+        # A multi-collection answer must use the numbered RAG mode: the UI
+        # turns [1], [2]… into clickable footnotes pointing at the source list.
+        # A one-collection response keeps whatever mode the caller requested.
+        effective_query_options = dict(query_options or {})
+        if is_multi_collection_context(
+            getattr(user_response, "detailed_results_json", None)
+        ):
+            effective_query_options["system_prompt_with_enumerated_documents"] = True
+
         generation_options = self._prepare_generation_options(query_options)
         response_metadata = {}
 
@@ -698,7 +733,7 @@ class GenerativeModelController:
                 use_doc_names_in_response=query_options["use_doc_names_in_response"],
                 generation_options=generation_options,
                 system_prompt=system_prompt,
-                system_prompt_with_enumerated_documents=query_options.get(
+                system_prompt_with_enumerated_documents=effective_query_options.get(
                     "system_prompt_with_enumerated_documents", False
                 ),
                 response_metadata=response_metadata,

@@ -199,8 +199,11 @@ Wyniki wielokolekcyjne mają `document_name` z prefiksem kolekcji, np.
 `[Kolekcja B] regulamin.pdf`, oraz pola pochodzenia; statystyki `stats` są
 przeliczane globalnie (`score_weighted_scaled` sumuje się do `1.0`), więc
 `POST /api/generative_answer` może z nich bezpośrednio wybrać dokumenty.
-System prompt generatywny dostaje instrukcję cytowania kolekcji i dokumentu,
-a metadane odpowiedzi (`citations`) zawierają kolekcję każdego źródła.
+System prompt generatywny wymusza tryb ponumerowanych fragmentów: odpowiedź
+zawiera krótkie odnośniki `[1]`, `[2]`…, a metadane odpowiedzi (`citations`)
+zawierają numer, kolekcję, dokument i stronę każdego źródła. UI zamienia te
+odnośniki w klikalne przypisy prowadzące do listy źródeł. Starsze odpowiedzi z
+cytatami `[[Kolekcja: X] dokument.pdf]` są również rozpoznawane.
 Filtry nazw dokumentów jednej kolekcji (`documents`, `categories`,
 `relative_paths`, `templates`, `metadata_filters`) są pomijane w zapytaniach
 wielokolekcyjnych, aby nie wyciszyć wyników pozostałych kolekcji. Pełna lista

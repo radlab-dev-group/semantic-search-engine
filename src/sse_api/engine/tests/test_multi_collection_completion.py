@@ -256,7 +256,8 @@ def test_legacy_multi_collection_answer_gets_citation_instruction(monkeypatch):
         )
     payload = client.return_value.generative_answer.call_args.kwargs["payload"]
     assert "Bądź zwięzły" in payload.system_prompt
-    assert "[[Kolekcja: HR] regulamin.pdf]" in payload.system_prompt
+    assert "[1]" in payload.system_prompt
+    assert "[[Kolekcja: HR]" not in payload.system_prompt
     assert answer.startswith("Odpowiedź")
     assert metadata["citations"][0]["collection_name"] == "col_b"
     assert metadata["citations"][0]["document_name"] == "[Kolekcja B] doc.pdf"
@@ -266,6 +267,12 @@ def test_single_collection_prompt_is_unchanged(monkeypatch):
     from llm_router_lib.data_models.response import GenerativeAnswerResponse
 
     monkeypatch.setenv("LLM_ROUTER_API", "http://router.example.com")
+    coll = make_collection("col_a", "Kolekcja A")
+    # Even the annotated single-collection response must not get the
+    # multi-collection citation instruction.
+    fragments = annotate_results(
+        one_collection_results(), coll, rename_document=False
+    )["detailed_results"]
     client = MagicMock()
     client.return_value.generative_answer.return_value = GenerativeAnswerResponse(
         response="Odpowiedź", generation_time=0.2
@@ -275,12 +282,112 @@ def test_single_collection_prompt_is_unchanged(monkeypatch):
     with patch.dict(generative.__dict__, {"LLMRouterClient": client}):
         controller.generative_answer_local_api_model(
             question_str="pytanie",
-            search_results=one_collection_results()["detailed_results"],
+            search_results=fragments,
             qa_gen_model="test-model",
             system_prompt="Bądź zwięzły",
         )
     payload = client.return_value.generative_answer.call_args.kwargs["payload"]
     assert payload.system_prompt == "Bądź zwięzły"
+
+
+def test_enumerated_multi_collection_prompt_uses_numbered_references(monkeypatch):
+    from llm_router_lib.data_models.response import GenerativeAnswerResponse
+
+    monkeypatch.setenv("LLM_ROUTER_API", "http://router.example.com")
+    coll = make_collection("col_b", "Kolekcja B")
+    fragments = annotate_results(
+        one_collection_results(), coll, rename_document=True
+    )["detailed_results"]
+    client = MagicMock()
+    client.return_value.generative_answer_with_citations.return_value = (
+        GenerativeAnswerResponse(
+            response="Odpowiedź [1]", generation_time=0.2, citations=[]
+        )
+    )
+    controller = object.__new__(generative.GenerativeModelControllerApi)
+    controller.models_config = MagicMock()
+    metadata = {}
+    with patch.dict(generative.__dict__, {"LLMRouterClient": client}):
+        controller.generative_answer_local_api_model(
+            question_str="pytanie",
+            search_results=fragments,
+            qa_gen_model="test-model",
+            system_prompt="Bądź zwięzły",
+            system_prompt_with_enumerated_documents=True,
+            response_metadata=metadata,
+        )
+    payload = (
+        client.return_value.generative_answer_with_citations.call_args.kwargs[
+            "payload"
+        ]
+    )
+    assert payload.system_prompt_with_enumerated_documents is True
+    assert "[1]" in payload.system_prompt
+    assert "Kolekcja: HR" not in payload.system_prompt
+    assert metadata["citations"][0]["n"] == 1
+    assert metadata["citations"][0]["collection_name"] == "col_b"
+
+
+def test_multi_collection_response_forces_numbered_rag_mode():
+    coll = make_collection("col_b", "Kolekcja B")
+    fragments = annotate_results(
+        one_collection_results(), coll, rename_document=True
+    )["detailed_results"]
+    user_response = generative.UserQueryResponse()
+    user_response.detailed_results_json = fragments
+    controller = object.__new__(generative.GenerativeModelController)
+    controller.store_to_db = False
+    captured = {}
+
+    def generate(**kwargs):
+        captured.update(kwargs)
+        return "Odpowiedź [1]", 0.1
+
+    controller.generative_answer_for_response_from_api = MagicMock(
+        side_effect=generate
+    )
+    answer = controller.generative_answer_for_response(
+        user_response=user_response,
+        query_instruction="",
+        query_options={
+            "generative_model": "test-model",
+            "percentage_rank_mass": 100,
+            "use_doc_names_in_response": False,
+            "system_prompt_with_enumerated_documents": False,
+        },
+    )
+    assert captured["system_prompt_with_enumerated_documents"] is True
+    assert answer.generated_answer == "Odpowiedź [1]"
+
+
+def test_single_collection_response_does_not_force_numbered_rag_mode():
+    coll = make_collection("col_a", "Kolekcja A")
+    fragments = annotate_results(
+        one_collection_results(), coll, rename_document=False
+    )["detailed_results"]
+    user_response = generative.UserQueryResponse()
+    user_response.detailed_results_json = fragments
+    controller = object.__new__(generative.GenerativeModelController)
+    controller.store_to_db = False
+    captured = {}
+
+    def generate(**kwargs):
+        captured.update(kwargs)
+        return "Odpowiedź", 0.1
+
+    controller.generative_answer_for_response_from_api = MagicMock(
+        side_effect=generate
+    )
+    controller.generative_answer_for_response(
+        user_response=user_response,
+        query_instruction="",
+        query_options={
+            "generative_model": "test-model",
+            "percentage_rank_mass": 100,
+            "use_doc_names_in_response": False,
+        },
+    )
+    assert captured["system_prompt_with_enumerated_documents"] is False
 
 
 # --------------------------------------------------------------------------- #
