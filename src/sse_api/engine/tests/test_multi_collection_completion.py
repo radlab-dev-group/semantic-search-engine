@@ -570,7 +570,7 @@ class MultiCollectionCompletionTests(EndpointInputMixin, TestCase):
             "Kolekcja A",
         )
 
-    def test_multi_collection_drops_collection_scoped_filters(self):
+    def test_multi_collection_applies_flat_scoped_filters_per_collection(self):
         col_a = make_collection("col_a", "Kolekcja A")
         col_b = make_collection("col_b", "Kolekcja B")
         calls = []
@@ -625,9 +625,12 @@ class MultiCollectionCompletionTests(EndpointInputMixin, TestCase):
         self.assertEqual(len(calls), 2)
         for call in calls:
             params = call["search_params"]
-            self.assertNotIn("categories", params)
-            self.assertNotIn("documents", params)
-            self.assertNotIn("templates", params)
+            # Flat scope filters apply to every collection (each collection
+            # is limited to its own documents in those categories); they
+            # are no longer dropped for multi-collection searches.
+            self.assertEqual(params["categories"], ["A"])
+            self.assertEqual(params["documents"], ["col_a.pdf"])
+            self.assertEqual(params["templates"], [3])
             self.assertEqual(params["max_results"], 2)
         body = response.data["body"]
         self.assertEqual(len(body["results"]["detailed_results"]), 2)
@@ -639,6 +642,86 @@ class MultiCollectionCompletionTests(EndpointInputMixin, TestCase):
             uq.call_args.kwargs["query_options"]["multi_collection_mode"],
             "per_collection",
         )
+
+    def test_profiles_of_all_collections_are_merged_and_categories_stay_per_collection(
+        self,
+    ):
+        col_a = make_collection("col_a", "Kolekcja A")
+        col_a.default_search_options.return_value = {
+            "max_results": 3,
+            "rerank_results": True,
+            "min_similarity": 0.7,
+        }
+        col_b = make_collection("col_b", "Kolekcja B")
+        col_b.default_search_options.return_value = {
+            "max_results": 6,
+            "min_similarity": 0.4,
+        }
+        calls = []
+
+        def search_with_options(**kwargs):
+            calls.append(kwargs)
+            coll = kwargs["collection"]
+            return (
+                one_collection_results(doc=f"{coll.name}.pdf"),
+                [],
+                [],
+            )
+
+        sem = MagicMock()
+        sem.search_with_options.side_effect = search_with_options
+        lookup = lambda collection_name, created_by: {  # noqa: E731
+            "col_a": col_a,
+            "col_b": col_b,
+        }.get(collection_name)
+        with (
+            patch(
+                "sse_api.engine.api.RelationalDBController.get_collection",
+                side_effect=lookup,
+            ),
+            patch(
+                "sse_api.engine.controllers.search.query.DBSemanticSearchController.prepare_controller_for_collection",
+                return_value=sem,
+            ),
+            patch("sse_api.engine.models.UserQuery.objects.create") as uq,
+            patch(
+                "sse_api.engine.models.UserQueryResponse.objects.create"
+            ) as uqr,
+        ):
+            uq.return_value = MagicMock()
+            uqr.return_value = MagicMock(pk=14)
+            response = self.invoke(
+                SearchWithOptions,
+                {
+                    "collection_names": '["col_a", "col_b"]',
+                    "query_str": "pytanie",
+                    "options": {
+                        "multi_collection_mode": "per_collection",
+                        "collection_search_options": {
+                            "col_a": {"categories": ["Sport"]},
+                            "col_b": {"categories": ["Rozrywka"]},
+                        },
+                    },
+                },
+            )
+        self.assertTrue(response.data["status"])
+        params = {
+            call["collection"].name: call["search_params"] for call in calls
+        }
+        self.assertEqual(set(params), {"col_a", "col_b"})
+        for name in ("col_a", "col_b"):
+            # The same merged tuning for both: the larger max_results, the
+            # reranking switched on by col_a, the permissive cutoff of col_b.
+            self.assertEqual(params[name]["max_results"], 6)
+            self.assertIs(params[name]["rerank_results"], True)
+            self.assertEqual(params[name]["min_similarity"], 0.4)
+            self.assertNotIn("collection_search_options", params[name])
+        # The categories limit only their own collection.
+        self.assertEqual(params["col_a"]["categories"], ["Sport"])
+        self.assertEqual(params["col_b"]["categories"], ["Rozrywka"])
+        merged = uq.call_args.kwargs["query_options"]["merged_search_options"]
+        self.assertEqual(merged["max_results"], 6)
+        self.assertNotIn("categories", merged)
 
     def test_global_limit_uses_numeric_string_scores_and_persists_stats(self):
         col_a = make_collection("col_a", "Kolekcja A")

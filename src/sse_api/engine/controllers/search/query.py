@@ -3,6 +3,7 @@ from typing import List, Optional
 from sse_api.system.models import OrganisationUser
 
 from sse_api.data.models import CollectionOfDocuments
+from sse_api.data.core.constants import GLOBAL_DEFAULT_SEARCH_OPTIONS
 
 from sse_api.engine.models import (
     UserQuery,
@@ -16,7 +17,7 @@ from sse_api.engine.core.multi_collection import (
     collection_display_name,
     dedupe_collection_names,
     detailed_items,
-    shared_search_options,
+    merge_multi_collection_search_options,
 )
 from sse_api.core.validation import (
     DEFAULT_MULTI_COLLECTION_MODE,
@@ -169,7 +170,32 @@ class SearchQueryController:
             mode = DEFAULT_MULTI_COLLECTION_MODE
         options_dict["multi_collection_mode"] = mode
 
-        max_results = options_dict.get("max_results") or 50
+        # The settings of every collection (its profile over the global
+        # defaults) are checked and merged parameter by parameter -- where
+        # they differ, the larger (more permissive) value wins -- and the
+        # options sent with the request go on top, exactly as for a single
+        # collection.  Scope filters (categories, documents, ...) stay per
+        # collection: different categories for different collections limit
+        # only that collection's documents and never change the tuning.
+        # See ``merge_multi_collection_search_options``.
+        profiles = []
+        for coll in collections:
+            profile = {}
+            if hasattr(coll, "default_search_options"):
+                profile = coll.default_search_options() or {}
+            profiles.append((getattr(coll, "name", None), profile))
+        merged_shared, per_collection_options = (
+            merge_multi_collection_search_options(
+                profiles,
+                request_options=options_dict,
+                defaults=GLOBAL_DEFAULT_SEARCH_OPTIONS,
+            )
+        )
+        # The merged tuning is what the query actually ran with; keeping it
+        # on the stored query makes the history explainable.
+        options_dict["merged_search_options"] = merged_shared
+
+        max_results = merged_shared.get("max_results") or 50
         try:
             max_results = int(max_results)
         except (TypeError, ValueError):
@@ -183,7 +209,6 @@ class SearchQueryController:
             query_options=options_dict,
         )
 
-        per_collection_options = shared_search_options(options_dict)
         all_detailed = []
         all_stats = {}
         all_template_prompts = []
@@ -191,9 +216,14 @@ class SearchQueryController:
         score_scales = {}
 
         for coll in collections:
-            coll_opts = dict(per_collection_options)
-            if hasattr(coll, "apply_search_defaults"):
-                coll_opts = coll.apply_search_defaults(coll_opts)
+            # Complete options: the merged tuning (global defaults included)
+            # plus this collection's own scope filters.  The collection's
+            # ``apply_search_defaults`` is deliberately not applied again --
+            # it would put this collection's own profile back over the merge
+            # (e.g. its stricter ``min_similarity``).
+            coll_opts = dict(
+                per_collection_options.get(getattr(coll, "name", None), {})
+            )
 
             sem_db_controller = (
                 DBSemanticSearchController.prepare_controller_for_collection(
