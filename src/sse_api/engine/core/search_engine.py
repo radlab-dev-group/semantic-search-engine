@@ -587,8 +587,6 @@ def _merge_stitched_run(
     """
     parts = [entry[3] for entry in run]
     first = parts[0]
-    if len(parts) == 1:
-        return dict(first)
     char_ends = [part.get("char_end") for part in parts]
     scores = [
         part.get("score")
@@ -596,12 +594,24 @@ def _merge_stitched_run(
         if isinstance(part.get("score"), (int, float))
         and not isinstance(part.get("score"), bool)
     ]
+    text_ids = []
+    for part in parts:
+        ids = part.get("text_ids")
+        if not isinstance(ids, (list, tuple)) or not ids:
+            ids = [part.get("text_id")]
+        for text_id in ids:
+            if text_id is not None and text_id not in text_ids:
+                text_ids.append(text_id)
     merged = dict(
         first,
         text_str=separator.join(str(part.get("text_str") or "") for part in parts),
         char_end=(
             max(char_ends) if all(end is not None for end in char_ends) else None
         ),
+        # Which chunks the passage is made of.  A citation of a stitched block
+        # stands for all of them, and a reader which wants to show the source
+        # again (a later turn of a conversation) needs to know every part.
+        text_ids=text_ids,
     )
     if scores:
         merged["score"] = max(scores)
@@ -799,6 +809,7 @@ def convert_search_results_to_enumerated_documents(
                         "page_number",
                         "text_number",
                         "left_context",
+                        "text_ids",
                         "char_start",
                         "char_end",
                         "collection_name",

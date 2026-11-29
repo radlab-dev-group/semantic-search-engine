@@ -263,6 +263,11 @@ def test_enumerated_documents_stitch_and_renumber():
     # the provenance of the merging is not part of a citation
     assert "text_number" not in documents[0]
     assert "left_context" not in documents[0]
+    # every chunk the passage is made of is part of the citation, so a reader
+    # which shows the source again (a later turn of a conversation) can find
+    # all of it and not just the first chunk
+    assert documents[0]["text_ids"] == [10, 11]
+    assert documents[1]["text_ids"] == [20]
 
 
 def test_enumerated_documents_without_adjacency_keep_one_citation_per_chunk():
@@ -287,3 +292,17 @@ def test_doc2answer_with_document_names():
         _search_results(), None, use_doc_names_in_response=True
     )
     assert answers["a.pdf"] == ["a.pdf: first\nsecond"]
+
+
+def test_a_stitched_block_lists_every_chunk_it_is_made_of():
+    documents = convert_search_results_to_enumerated_documents(
+        _search_results(), None
+    )
+    assert documents[0]["text_ids"] == [10, 11]
+    assert documents[1]["text_ids"] == [20]
+
+
+def test_a_single_chunk_keeps_its_identity_as_a_one_element_block():
+    chunks = [_chunk("a.pdf", 1, 1, "only", 10)]
+    stitched = stitch_adjacent_chunks(chunks)
+    assert stitched[0]["text_ids"] == [10]

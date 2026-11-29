@@ -4,6 +4,33 @@ from collections.abc import Mapping
 
 from sse_api.data.core.knowledge_extensions import keyword_match_mode
 
+#: Key of the per-collection scope filters inside the search options::
+#:
+#:     {"collection_search_options": {"col_a": {"categories": ["Sport"]}}}
+PER_COLLECTION_SEARCH_OPTIONS_KEY = "collection_search_options"
+
+#: Search options which limit *which* documents of one collection are
+#: searched (categories, documents, paths, templates, metadata filters), as
+#: opposed to the tuning knobs which decide *how* they are searched
+#: (``max_results``, ``hybrid_search``, ...).  Scope filters never take part
+#: in merging the tuning of several collections: they apply per collection,
+#: and they are the only keys allowed in a per-collection entry of
+#: :data:`PER_COLLECTION_SEARCH_OPTIONS_KEY`.
+COLLECTION_SCOPED_SEARCH_OPTIONS = frozenset(
+    {
+        "categories",
+        "documents",
+        "documents_names",
+        "relative_paths",
+        "relative_path_contains",
+        "metadata_filters",
+        "metadata_filter_groups",
+        "templates",
+        "only_template_documents",
+        "use_and_operator",
+    }
+)
+
 
 def request_params(request):
     if hasattr(request, "validated_params"):
@@ -231,6 +258,38 @@ def search_options(value):
                 or len(expr["field"]) != 1
             ):
                 raise ValueError("Invalid metadata expression")
+    # Per-collection scope: different categories/documents for different
+    # collections of one search.  Only scope filters may differ between
+    # collections -- the tuning knobs (max_results, hybrid_search, ...) are
+    # shared by the whole multi-collection search and merged from the
+    # collection profiles, so naming them per collection is an error rather
+    # than something silently ignored.  The values of an entry are validated
+    # with the same rules as the flat options.
+    per_collection = value.get(PER_COLLECTION_SEARCH_OPTIONS_KEY)
+    if per_collection is not None:
+        if isinstance(per_collection, str):
+            per_collection = json.loads(per_collection)
+        if not isinstance(per_collection, dict):
+            raise ValueError("Expected per-collection options object")
+        validated = {}
+        for collection_name, entry in per_collection.items():
+            if not isinstance(collection_name, str) or not collection_name.strip():
+                raise ValueError("Expected collection name")
+            if isinstance(entry, str):
+                entry = json.loads(entry)
+            if not isinstance(entry, dict):
+                raise ValueError("Expected per-collection options object")
+            unexpected = sorted(
+                str(key) for key in set(entry) - COLLECTION_SCOPED_SEARCH_OPTIONS
+            )
+            if unexpected:
+                raise ValueError(
+                    "Per-collection options accept only scope filters "
+                    f"({', '.join(sorted(COLLECTION_SCOPED_SEARCH_OPTIONS))}), "
+                    f"got: {', '.join(unexpected)}"
+                )
+            validated[collection_name.strip()] = search_options(entry)
+        value[PER_COLLECTION_SEARCH_OPTIONS_KEY] = validated
     return value
 
 
@@ -349,6 +408,28 @@ def collection_search_options(value):
             if not 0.0 <= val <= 1.0:
                 raise ValueError(f"{key} must be between 0.0 and 1.0")
             value[key] = float(val)
+    # Scope filters may also be pinned on the collection (e.g. its default
+    # categories); they limit only this collection's documents and never
+    # become tuning parameters of another collection.
+    for key in (
+        "categories",
+        "documents",
+        "documents_names",
+        "relative_paths",
+        "relative_path_contains",
+        "keywords",
+    ):
+        if key in value and value[key] is not None:
+            if not isinstance(value[key], list):
+                raise ValueError("Expected filter list")
+            for item in value[key]:
+                required_text(item)
+    if "templates" in value and value["templates"] is not None:
+        templates = value["templates"]
+        if isinstance(templates, list):
+            value["templates"] = [identifier(item) for item in templates]
+        else:
+            value["templates"] = identifier(templates)
     return value
 
 

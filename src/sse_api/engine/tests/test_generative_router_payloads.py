@@ -219,7 +219,10 @@ def test_enumerated_fragments_keep_ids_and_router_citations(monkeypatch):
     ]
     assert payload.system_prompt_with_enumerated_documents is True
     assert payload.model_dump()["enumerated_documents"] == citations
-    assert payload.system_prompt == "Use a table"
+    # The caller's prompt is kept and the citation rule of the numbered context
+    # is appended to it, so the model cites the numbers it was shown.
+    assert payload.system_prompt.startswith("Use a table")
+    assert "numery wykorzystanych źródeł" in payload.system_prompt
     assert metadata["citations"] == citations
     assert result == ("Answer [2]", 0.1)
     client.return_value.generative_answer.assert_not_called()
@@ -316,3 +319,62 @@ def test_citation_metadata_is_kept_on_answer_record():
         },
     )
     assert answer.generative_qa_result_json == {"citations": citations}
+
+
+def test_chat_message_without_generation_options_still_answers(monkeypatch):
+    """A chat message may name nothing but the question.
+
+    The model comes from the deployment configuration and the budget of the
+    answer from a constant, so ``generative_answer_for_response`` does not fail
+    on a ``KeyError`` before it reaches the model.
+    """
+    monkeypatch.setenv("LLM_ROUTER_GENERATIVE_MODEL", "configured-model")
+    controller = object.__new__(generative.GenerativeModelController)
+    captured = {}
+
+    def generate(**kwargs):
+        captured.update(kwargs)
+        return "answer", 0.1
+
+    controller.store_to_db = False
+    controller.deepl_api_key = None
+    controller.generative_answer_for_response_from_api = MagicMock(
+        side_effect=generate
+    )
+    answer = controller.generative_answer_for_response(
+        user_response=generative.UserQueryResponse(),
+        query_instruction="",
+        query_options={},
+    )
+    assert captured["generative_model"] == "configured-model"
+    assert captured["percentage_rank_mass"] == 100
+    assert captured["use_doc_names_in_response"] is False  # defaults keep the names
+    assert answer.generated_answer == "answer"
+
+
+def test_answer_without_any_evidence_is_a_sentence_not_an_error():
+    """An empty context ends the turn with a readable sentence."""
+    controller = _controller()
+    route = MagicMock()
+    controller._create_router_client = MagicMock(return_value=route)
+    response, generation_time = controller.generative_answer_local_api_model(
+        question_str="question",
+        search_results={},
+        qa_gen_model="test-model",
+        which_docs=[],
+        system_prompt_with_enumerated_documents=True,
+    )
+    assert response == generative.NO_CONTEXT_ANSWER
+    assert generation_time == 0.0
+    route.generative_answer_with_citations.assert_not_called()
+
+
+def test_numbered_context_of_one_collection_is_cited_by_numbers():
+    """One collection or five: the model is told to cite the numbers it was shown."""
+    fragments = {
+        "0": {"document_name": "raport.pdf", "text_str": "text", "text_id": 1}
+    }
+    instruction = generative.collection_citation_instruction(fragments, True)
+    assert instruction == generative.ENUMERATED_CITATION_INSTRUCTION
+    # the legacy prompt of a single collection keeps its own style
+    assert generative.collection_citation_instruction(fragments, False) is None

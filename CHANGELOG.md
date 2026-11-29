@@ -4,7 +4,7 @@ All notable changes to the Semantic Search Engine are documented in this file.
 
 | Version | Changelog |
 |---------|-----------|
-| [0.1.9](#019) | Search quality: the engine core no longer ships the ML stack (text cleaning, token counting and truncation move to the model service — `POST /v1/tokenize`, `/v1/truncate`, `/v1/denoise`), indexing embeds chunks with a document context header (document, category, path, section), the Milvus `filename` / `document_name` filter bug is fixed, short chunks (40+ characters) reach the index, texts are split on paragraph, code-fence and table boundaries, every collection stores its own search profile and RAG model (`POST /api/v1/set_collection_options`; the search and generation endpoints fall back to the profile when the request names no value), the hybrid search is rebalanced: weighted RRF (`dense_weight` / `lexical_weight`), equal candidate pools for both legs, the document filter on the full-text leg, the cosine similarity surviving the fusion, per-model `query_instruction` for asymmetric embedders and HNSW tuned for recall, and the post-retrieval stage: the reranker sees the name of the document it scores, a bigger rerank pool, per-document chunk caps (MMR-style diversification), a logarithmic document mass and the stitching of neighbouring chunks into one passage for the RAG context; the evaluation gains the standard IR metrics (NDCG, MRR, Precision/Recall, AP/MAP) scored on every question and a grid-search tuner of the fusion weights, the RRF constant and the rerank switch, extractive question answering and the token chunking of the indexed pages moving to the model service (`POST /v1/extractive_qa`, `POST /v1/chunk`), the engine verified to import without `torch`, `transformers` or `sentence-transformers`, and `radlab_data` installed from PyPI (`radlab-data`) instead of git; and the search spans several collections at once: `POST /api/search_with_options` and the chat endpoints accept `collection_names` with `multi_collection_mode` (`per_collection` or the default `global_limit`), every hit carries its collection (`collection_name`, `collection_display_name`, `original_document_name`) and a collection-prefixed `document_name`, the pooled hits are ranked by `score_normalized` so different score scales stay comparable, the merged `stats` are rescaled globally, filters bound to one collection are skipped, the selection is persisted in `UserQuery.query_options` and in the search options of a chat, and a multi-collection RAG answer is forced into the numbered citation mode |
+| [0.1.9](#019) | Search quality: the engine core no longer ships the ML stack (text cleaning, token counting and truncation move to the model service — `POST /v1/tokenize`, `/v1/truncate`, `/v1/denoise`), indexing embeds chunks with a document context header (document, category, path, section), the Milvus `filename` / `document_name` filter bug is fixed, short chunks (40+ characters) reach the index, texts are split on paragraph, code-fence and table boundaries, every collection stores its own search profile and RAG model (`POST /api/v1/set_collection_options`; the search and generation endpoints fall back to the profile when the request names no value), the hybrid search is rebalanced: weighted RRF (`dense_weight` / `lexical_weight`), equal candidate pools for both legs, the document filter on the full-text leg, the cosine similarity surviving the fusion, per-model `query_instruction` for asymmetric embedders and HNSW tuned for recall, and the post-retrieval stage: the reranker sees the name of the document it scores, a bigger rerank pool, per-document chunk caps (MMR-style diversification), a logarithmic document mass and the stitching of neighbouring chunks into one passage for the RAG context; the evaluation gains the standard IR metrics (NDCG, MRR, Precision/Recall, AP/MAP) scored on every question and a grid-search tuner of the fusion weights, the RRF constant and the rerank switch, extractive question answering and the token chunking of the indexed pages moving to the model service (`POST /v1/extractive_qa`, `POST /v1/chunk`), the engine verified to import without `torch`, `transformers` or `sentence-transformers`, and `radlab_data` installed from PyPI (`radlab-data`) instead of git; and the search spans several collections at once: `POST /api/search_with_options` and the chat endpoints accept `collection_names` with `multi_collection_mode` (`per_collection` or the default `global_limit`), every hit carries its collection (`collection_name`, `collection_display_name`, `original_document_name`) and a collection-prefixed `document_name`, the pooled hits are ranked by `score_normalized` so different score scales stay comparable, the merged `stats` are rescaled globally, the search options of all collections are merged (the larger value wins, the request on top) while scope filters such as `categories` stay per collection (`collection_search_options`), the selection is persisted in `UserQuery.query_options` and in the search options of a chat, and a multi-collection RAG answer is forced into the numbered citation mode |
 | [0.1.8](#018) | Standalone model service (`src/sse_models`) with `POST /v1/embed` / `POST /v1/rerank`, run with `./run.sh models` or `./run-models.sh`: the engine can delegate embedding and reranking to it (`SSE_MODEL_SERVICE_ENABLED`) with a circuit breaker and in-process fallback, or run inference on another machine entirely. Keyword filters in search (`options.keywords` with `keywords_match: "and"` / `"any"`), lexical-only search (`"lexical_only": true` answers from the full-text leg alone, `score_scale: "fts"`), a `POST update_knowledge_quality` endpoint with monotonic per-document upvote/downvote counters, and `model_embedder` / `model_reranker` in `GET collections` |
 | [0.1.7](#017) | Deletion of user chats: `POST delete_chat` (also accepted as `DELETE`, `chat_id` / `chat_ids[]`), `ChatDeletionController`, and `sse_lib.SSEClient.delete_chat` (`endpoints.DELETE_CHAT`). Deleting a collection also removes messages and states of its chats cleanly. Chat history (`GET chats` and `GET get_chat_by_hash`) now serializes messages with `DeepMessageSerializer` (including `state` with RAG responses, answers, and citations) and `collection_name` |
 | [0.1.6](#016) | Conversational RAG with memory: the generator sees the previous questions **and** answers, follow-up questions are rewritten into standalone retrieval queries (new `POST rewrite_query`), answers carry numbered source citations (`citations`, per-chat numbering, `answer_source`/`rewritten_query` in the reply) and short commands ("make it a table", "shorten", "translate") reuse the previous sources without a new search. Every search hit and citation carries the chunk's identity and position (`text_id`, `document_id`, `char_start`, `char_end`); `GET document_content?text_id=` opens exactly the chunk's page with a `highlight`. `sse_lib`: `rewrite_query()`, `generative_answer_with_citations()`, `document_content(text_id=...)` and the new reply/citation fields |
@@ -389,14 +389,34 @@ All notable changes to the Semantic Search Engine are documented in this file.
   no longer claims 500% of the rank mass; a chunk whose document has no stats
   row gets one, because generation selects documents from `stats` and would
   otherwise never see it.
-- Filters bound to *one* collection (`categories`, `documents`,
+- **Search options of several collections are merged**
+  (`merge_multi_collection_search_options`): the settings of every
+  collection — its saved profile over `GLOBAL_DEFAULT_SEARCH_OPTIONS` — are
+  compared parameter by parameter and the larger (more permissive) value
+  wins: limits and fusion weights by `max`, `hybrid_search` /
+  `rerank_results` / `return_with_factored_fields` by OR, `keywords` by
+  union, `min_similarity` by `min` (none if a collection has none) and
+  `lexical_only` by AND.  The request options go on top (an explicit value
+  wins, as for a single collection), every collection is searched with the
+  same merged tuning, and the merge is stored in
+  `UserQuery.query_options["merged_search_options"]`.
+- **Scope filters stay per collection** (`categories`, `documents`,
   `documents_names`, `relative_paths`, `relative_path_contains`,
   `metadata_filters`, `metadata_filter_groups`, `templates`,
-  `only_template_documents`, `use_and_operator`) are dropped from the options
-  sent to each collection of a multi-collection query — the same document
-  rarely exists everywhere, so forwarding them would silently silence the
-  other collections.  Each collection still applies its own saved search
-  profile (`apply_search_defaults`) inside the query.
+  `only_template_documents`, `use_and_operator`): they never take part in
+  the merge of the tuning.  A flat filter applies to every collection (it
+  used to be dropped), the new `collection_search_options` map names
+  different filters for different collections — each limits only its own
+  collection's documents, also in a single-collection search
+  (`apply_search_defaults`) — and a collection profile may pin default
+  scope filters.  `search_options` refuses a tuning knob inside a
+  per-collection entry.
+- Chat messages inherit the search settings saved on the chat
+  (`merge_chat_search_options`: the message wins per key it sends, the
+  per-collection map is merged per collection), and the merged settings
+  become the chat's settings for the next message; a collection named
+  explicitly by one message stays per-request.  The generation `options`
+  and the `system_prompt` of a chat are inherited the same way.
 - `SearchQueryController.new_query_in_collections` executes the query: the
   first collection owns the `UserQuery` row (the schema has a single
   collection FK) while the whole selection and the mode live in
@@ -448,11 +468,97 @@ All notable changes to the Semantic Search Engine are documented in this file.
   `src/sse_api/engine/tests/test_multi_collection_completion.py` (the
   completion path: merged stats, citations, forced numbered RAG mode and the
   chat scope).
+- `src/sse_api/engine/tests/test_search_options_merging.py`: the merge rules
+  of the search options, the per-collection scope filters, the single
+  collection "profile + request" path, the chat inheritance and the
+  validation of `collection_search_options`.
 
 #### Documentation
 - `README-pl.md` documents `collection_names`, both aggregation modes, the
-  provenance fields, the global rescaling of `stats`, the filters skipped in
-  a multi-collection query, the persisted selection and a sample request.
+  provenance fields, the global rescaling of `stats`, the merging of the
+  search options of several collections and the per-collection scope
+  filters, the persisted selection and a sample request.
+
+#### Conversational memory survives a changed request (fix)
+
+The chat used to forget its own conversation. The scope of a turn was the
+whole `search_options` dictionary of the message that produced it, compared
+for equality with the dictionary of the next message; the clients resend
+`max_results`, `min_similarity`, `rerank_results`, `hybrid_search`,
+`return_with_factored_fields` with every request and the engine adds
+`collection_names` / `multi_collection_mode` itself, so any difference — a
+moved slider, a `"false"` from a form instead of a `False` — dropped the
+earlier turns. Since `0.1.9` the scope is what a search actually looks at:
+the collections and the `categories` / `documents` / `relative_paths` /
+`relative_path_contains` / `templates` / `only_template_documents` filters,
+compared as sets and by value (`memory.scope_signature`). Tuning knobs are not
+part of it.
+
+- A turn which did not search (a greeting, a thank-you, a question answered
+  from the chat alone) no longer breaks the pairing of the turns around it: it
+  stays in the dialogue without citations, and the newest turn which did search
+  is the one a follow-up transformation reads.
+- Every message is answered with the options the chat was opened with:
+  `new_chat` already stored `Chat.options` and `Chat.search_options`, and
+  `add_user_message` now merges them under whatever the message sends, so a
+  client which sends only `chat_id`, `user_message` and `options` keeps the
+  model, the RAG switches and the history budget of the chat. On the RAG path
+  the system prompt of the chat (with its citation instruction) is inherited
+  the same way when a follow-up does not send one.
+- `Chat.options` / `Chat.search_options` were written and never read; they are
+  read now.
+
+#### Conversational RAG answers like the search endpoint (fix)
+
+The chat rehydrated the evidence of a turn and either accepted all of it or
+threw away every turn of the conversation. The memory is now validated one
+source at a time (`_SourceValidator`): a citation survives when every chunk it
+stands for is present, belongs to a searched collection, is still used in
+search and still holds the text the answer was generated from; a source which
+fails costs that source, and the one turn which cannot be supported any more,
+never the rest of the conversation.
+
+- A citation of a stitched passage is rehydrated as the passage it was: the
+  numbered fragments of the engine (`convert_search_results_to_enumerated_documents`,
+  `stitch_adjacent_chunks`) now carry `text_ids` — every chunk the block is made
+  of — so a later turn shows the model the same continuous text the search
+  endpoint had shown it instead of the first chunk alone (which never matched
+  the stored text and cleared the memory).
+- The numbered context is cited by numbers in a single collection too: the
+  citation instruction which used to be added only for multi-collection answers
+  (`collection_citation_instruction`) now applies to every numbered context, so
+  `[1]` in an answer points at the source list the UI renders.
+- `generative_answer_for_response` completes the generation options it needs
+  (`resolve_generation_options`): the model falls back to
+  `LLM_ROUTER_GENERATIVE_MODEL` and then to the query-rewrite model, the source
+  budget to `100`, the flags to `False`, instead of raising `KeyError` on a chat
+  message which named none of them.
+- An empty context ends the turn with a readable sentence
+  (`NO_CONTEXT_ANSWER`, "Brak treści spełniających parametry wyszukiwania") and
+  keeps the chat usable, instead of failing the request of the whole message.
+- A single-collection chat search is stored with its collection provenance
+  (`annotate_collection=True`), so a citation of an earlier turn still names
+  the collection it came from when a later turn spans several collections.
+
+#### Tests
+- `src/sse_api/chat/tests/test_rag_memory.py`: `ScopeSignatureTests`,
+  `ConversationSurvivesOptionChangesTests` (a changed `max_results`, form
+  strings vs booleans, a turn without RAG state, the newest searched turn, and
+  the scope changes which still reset the conversation) and
+  `StitchedSourceTests` (blocks of several chunks, rehydration, per-source
+  filtering).
+- `src/sse_api/chat/tests/test_rag_conversation.py`: a message with empty
+  `options` answered with the options of the chat, the citation instruction
+  inherited by a follow-up, and an answer without evidence.
+- `src/sse_api/engine/tests/test_context_stitching.py`: `text_ids` of a stitched
+  block and of a single chunk.
+- `src/sse_api/engine/tests/test_generative_router_payloads.py`: a chat message
+  without generation options, an empty context, and the citation instruction of
+  a single-collection numbered context.
+
+#### Documentation
+- `src/sse_api/chat/README.md` documents the scope of a conversation, the
+  options inherited from the chat and the per-source rehydration of evidence.
 
 ## [0.1.8]
 

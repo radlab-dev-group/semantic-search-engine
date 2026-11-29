@@ -197,8 +197,10 @@ class MessageLogicController:
         if hasattr(primary_collection, "apply_generation_defaults"):
             options = primary_collection.apply_generation_defaults(options)
         if is_multi:
-            # Each collection applies its own saved search defaults inside the
-            # multi-collection query; the stored scope stays what the user chose.
+            # The multi-collection query merges the saved search defaults of
+            # all collections (larger value wins) under these options and
+            # resolves the scope filters per collection; the stored scope
+            # stays what the user chose.
             search_options = dict(message.search_options or {})
         elif hasattr(primary_collection, "apply_search_defaults"):
             search_options = primary_collection.apply_search_defaults(
