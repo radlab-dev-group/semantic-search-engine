@@ -204,11 +204,50 @@ zawiera krótkie odnośniki `[1]`, `[2]`…, a metadane odpowiedzi (`citations`)
 zawierają numer, kolekcję, dokument i stronę każdego źródła. UI zamienia te
 odnośniki w klikalne przypisy prowadzące do listy źródeł. Starsze odpowiedzi z
 cytatami `[[Kolekcja: X] dokument.pdf]` są również rozpoznawane.
-Filtry nazw dokumentów jednej kolekcji (`documents`, `categories`,
-`relative_paths`, `templates`, `metadata_filters`) są pomijane w zapytaniach
-wielokolekcyjnych, aby nie wyciszyć wyników pozostałych kolekcji. Pełna lista
-wybranych kolekcji i tryb są zapisywane w `UserQuery.query_options`, dzięki
-czemu historia wyszukiwań nie traci informacji o zasięgu zapytania.
+Pełna lista wybranych kolekcji i tryb są zapisywane w
+`UserQuery.query_options`, dzięki czemu historia wyszukiwań nie traci
+informacji o zasięgu zapytania.
+
+**Scalanie opcji wyszukiwania.** Jedna kolekcja jest przeszukiwana z jej
+zapisanym profilem i opcjami żądania (wartość wysłana w żądaniu wygrywa).
+Przy kilku kolekcjach sprawdzane są ustawienia **wszystkich** kolekcji (profil
+na globalnych wartościach domyślnych — dokładnie to, z czym kolekcja byłaby
+przeszukiwana samodzielnie) i scalane parametr po parametrze; gdy wartości się
+różnią, wygrywa **większa** (bardziej przepuszczalna): `max_results`,
+`rerank_max_results`, `rrf_k`, `max_chunks_per_document`, `dense_weight` i
+`lexical_weight` — maksimum; `hybrid_search`, `rerank_results` i
+`return_with_factored_fields` — OR; `keywords` — suma zbiorów. Dwa progi
+odcięcia zachowują sens „większej” jako szerszej: `min_similarity` bierze
+mniejszą wartość (a brak progu, gdy któraś kolekcja go nie ma), a
+`lexical_only` obowiązuje tylko wtedy, gdy chcą go wszystkie kolekcje. Opcje
+żądania są nakładane na wynik, więc jawnie wysłane `max_results` nadal
+decyduje. Wszystkie kolekcje są przeszukiwane tym samym scalonym zestawem,
+zapisywanym w `UserQuery.query_options["merged_search_options"]`.
+
+**Filtry zakresu są per kolekcja** (`categories`, `documents`,
+`documents_names`, `relative_paths`, `relative_path_contains`,
+`metadata_filters`, `metadata_filter_groups`, `templates`,
+`only_template_documents`, `use_and_operator`) i nie biorą udziału w
+scalaniu parametrów. Płaski filtr działa w każdej kolekcji, a
+`options.collection_search_options` pozwala podać różne filtry dla różnych
+kolekcji — każdy ogranicza wyłącznie dokumenty swojej kolekcji (kolekcja bez
+wpisu zachowuje płaski filtr albo domyślne kategorie z profilu). Wpisy
+przyjmują tylko filtry zakresu; parametr wyszukiwania w środku wpisu jest
+odrzucany.
+
+```json
+{
+  "collection_names": ["hr", "finance"],
+  "query_str": "Ile dni urlopu przysługuje pracownikowi?",
+  "options": {
+    "multi_collection_mode": "per_collection",
+    "collection_search_options": {
+      "hr": {"categories": ["Regulaminy"]},
+      "finance": {"categories": ["Umowy"], "documents": ["umowa-2026.pdf"]}
+    }
+  }
+}
+```
 
 ```json
 {

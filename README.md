@@ -1257,13 +1257,45 @@ selects the aggregation:
   `score_weighted_scaled` is recomputed globally, so the shares still sum up
   to `1.0` and `percentage_rank_mass` of the generative options stays a
   proper percentage.
-- **Filters bound to one collection** (`categories`, `documents`,
+- **Search options of several collections are merged.**  One collection is
+  searched with its saved profile plus the request options (a value sent
+  with the request wins).  For several collections the settings of *every*
+  collection (its profile over the global defaults — exactly what it would
+  be searched with on its own) are compared parameter by parameter and,
+  where they differ, the **larger** (more permissive) value wins:
+  `max_results`, `rerank_max_results`, `rrf_k`, `max_chunks_per_document`,
+  `dense_weight` and `lexical_weight` by `max`; `hybrid_search`,
+  `rerank_results` and `return_with_factored_fields` by OR; `keywords` by
+  union.  The two cutoffs keep the permissive reading: `min_similarity`
+  takes the smaller value (and none if some collection has none), and
+  `lexical_only` holds only if every collection asks for it.  The request
+  options go on top, so an explicit `max_results` still decides.  All
+  collections are searched with the same merged tuning, which is stored in
+  `UserQuery.query_options["merged_search_options"]`.
+- **Scope filters stay per collection** (`categories`, `documents`,
   `documents_names`, `relative_paths`, `relative_path_contains`,
   `metadata_filters`, `metadata_filter_groups`, `templates`,
-  `only_template_documents`, `use_and_operator`) are not forwarded: the same
-  document rarely exists in every collection, so forwarding them would
-  silently silence the other ones.  Each collection still applies its saved
-  search profile.
+  `only_template_documents`, `use_and_operator`) and never take part in
+  that merge.  A flat filter applies to every collection, and
+  `options.collection_search_options` names different filters for
+  different collections — each one limits only the documents of its own
+  collection (a collection without an entry keeps the flat filter, or the
+  default categories pinned in its profile).  Entries accept scope filters
+  only; a tuning knob inside one is refused.
+
+  ```json
+  {
+    "collection_names": ["hr", "finance"],
+    "query_str": "Ile dni urlopu przysługuje pracownikowi?",
+    "options": {
+      "multi_collection_mode": "per_collection",
+      "collection_search_options": {
+        "hr": {"categories": ["Regulaminy"]},
+        "finance": {"categories": ["Umowy"], "documents": ["umowa-2026.pdf"]}
+      }
+    }
+  }
+  ```
 - The whole selection and the mode are stored in `UserQuery.query_options`
   (the `UserQuery` row belongs to the first collection, the schema has a
   single collection FK), and `search_history` / `get_search_history` answer
