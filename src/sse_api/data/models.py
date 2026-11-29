@@ -3,6 +3,11 @@ from django.db import models
 
 from sse_api.system.models import OrganisationUser, OrganisationGroup, Organisation
 
+from sse_api.core.validation import (
+    COLLECTION_SCOPED_SEARCH_OPTIONS,
+    PER_COLLECTION_SEARCH_OPTIONS_KEY,
+)
+
 from sse_api.data.core.constants import (
     CHUNKING_METADATA_KEY,
     DEFAULT_MAX_TOKENS_IN_CHUNK,
@@ -202,11 +207,23 @@ class CollectionOfDocuments(models.Model):
         A value sent by the client always wins; a missing or ``None`` value
         falls back to the collection, and the collection falls back to the
         global defaults.
+
+        Scope filters named for *this* collection in the per-collection map
+        (``collection_search_options[<name>]``, e.g. its own categories) win
+        over the flat filters of the request; entries of other collections
+        are ignored, and the map itself is not passed on to the engine.
         """
         effective = self.search_options_with_defaults()
         for key, value in (options or {}).items():
             if value is not None:
                 effective[key] = value
+        per_collection = effective.pop(PER_COLLECTION_SEARCH_OPTIONS_KEY, None)
+        if isinstance(per_collection, dict):
+            entry = per_collection.get(self.name)
+            if isinstance(entry, dict):
+                for key, value in entry.items():
+                    if key in COLLECTION_SCOPED_SEARCH_OPTIONS and value is not None:
+                        effective[key] = value
         return effective
 
     def apply_generation_defaults(self, options: dict | None) -> dict:
