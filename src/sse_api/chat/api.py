@@ -33,7 +33,10 @@ from sse_api.core.validation import (
     DEFAULT_MULTI_COLLECTION_MODE,
     MULTI_COLLECTION_MODES,
 )
-from sse_api.engine.core.multi_collection import dedupe_collection_names
+from sse_api.engine.core.multi_collection import (
+    dedupe_collection_names,
+    merge_chat_search_options,
+)
 
 from sse_api.system.core.decorators import get_organisation_user
 
@@ -339,6 +342,44 @@ class AddUserMessageToChatWithSystemResponse(APIView):
             collections.append(coll)
         collection = collections[0] if collections else None
 
+        # The chat's saved generation options are inherited the same way:
+        # a message which sends only ``chat_id``/``user_message``/``options``
+        # keeps the model and the RAG switches the chat was opened with.
+        chat_saved_generation = (
+            chat_obj.options if isinstance(chat_obj.options, dict) else {}
+        )
+        merged_generation = {
+            key: value
+            for key, value in chat_saved_generation.items()
+            if value is not None
+        }
+        merged_generation.update(
+            {
+                key: value
+                for key, value in (options_dict or {}).items()
+                if value is not None
+            }
+        )
+        options_dict = merged_generation
+        # The system prompt of the chat (with its citation instruction) is
+        # inherited when a follow-up does not send one, and a prompt sent
+        # with a message becomes the chat's prompt for the next ones.
+        if system_prompt is None:
+            saved_prompt = chat_saved_generation.get("system_prompt")
+            if isinstance(saved_prompt, str) and saved_prompt.strip():
+                system_prompt = saved_prompt.strip()
+        if system_prompt:
+            options_dict["system_prompt"] = system_prompt
+
+        # The chat's saved search settings are inherited by every message:
+        # whatever the message does not send comes from the chat, whatever
+        # it sends wins per key (including per-collection categories).
+        # The merged settings are written back to the chat, so a change
+        # made in one message (e.g. a moved slider) is the starting point
+        # of the next one instead of being lost.
+        search_options_dict = merge_chat_search_options(
+            chat_saved_options, search_options_dict
+        )
         if target_names:
             search_options_dict["collection_names"] = target_names
             mode = (
@@ -349,6 +390,26 @@ class AddUserMessageToChatWithSystemResponse(APIView):
             )
             if mode in MULTI_COLLECTION_MODES:
                 search_options_dict["multi_collection_mode"] = mode
+        # Persist the merged tuning/scope settings on the chat, but keep
+        # an explicitly chosen collection per-request only: it must not
+        # replace the chat's saved collection for the next message.
+        persisted_options = dict(search_options_dict)
+        if explicit:
+            if "collection_names" in chat_saved_options:
+                persisted_options["collection_names"] = chat_saved_options[
+                    "collection_names"
+                ]
+            else:
+                persisted_options.pop("collection_names", None)
+            if "multi_collection_mode" in chat_saved_options:
+                persisted_options["multi_collection_mode"] = chat_saved_options[
+                    "multi_collection_mode"
+                ]
+            else:
+                persisted_options.pop("multi_collection_mode", None)
+        chat_obj.search_options = persisted_options
+        chat_obj.options = dict(options_dict)
+        chat_obj.save(update_fields=["search_options", "options"])
         collection_name = target_names[0] if target_names else None
 
         history, last_user_message = self.chat_controller.add_user_message(
