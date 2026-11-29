@@ -33,6 +33,77 @@ from sse_api.engine.controllers.search.semantic import (
 )  # noqa: F401
 
 
+#: The RAG context of a multi-collection search carries collection-prefixed
+#: document names.  The numbered RAG mode is preferred: the answer contains
+#: compact clickable references such as ``[1]`` and the collection / document
+#: details stay in the source list rendered by the UI.
+MULTI_COLLECTION_CITATION_INSTRUCTION = (
+    "Kontekst pochodzi z wielu kolekcji. Jeśli dostępne są ponumerowane "
+    "fragmenty, cytuj wyłącznie ich numery w nawiasach kwadratowych, np. [1] "
+    "lub [1][2]. Nie wypisuj w treści nazw dokumentów ani kolekcji. "
+    "Cytuj wyłącznie numery źródeł z kontekstu."
+)
+MULTI_COLLECTION_ENUMERATED_INSTRUCTION = (
+    "Kontekst pochodzi z wielu kolekcji. Po każdym zdaniu opartym na "
+    "fragmentach podaj wyłącznie numery wykorzystanych źródeł w nawiasach "
+    "kwadratowych, np. [1] lub [1][2]. Nie wypisuj w treści odpowiedzi nazw "
+    "dokumentów ani kolekcji; pełne źródła są widoczne w liście cytowań. "
+    "Cytuj tylko numery istniejących fragmentów."
+)
+
+
+def _result_items(search_results):
+    """Normalise a stored results mapping / list into an iterable of dicts."""
+    if isinstance(search_results, dict):
+        return list(search_results.values())
+    return list(search_results or [])
+
+
+def is_multi_collection_context(search_results) -> bool:
+    """Whether a stored response actually came from more than one collection.
+
+    Single-collection responses are annotated with provenance too, but they
+    must keep their traditional answer and citation style.  A prefixed
+    ``document_name`` is the strongest signal; several distinct collection ids
+    also counts, even for an older response which did not rename documents.
+    """
+    collections = set()
+    prefixed = False
+    for item in _result_items(search_results):
+        if not isinstance(item, dict):
+            continue
+        coll = item.get("collection_name") or item.get("collection_display_name")
+        if coll:
+            collections.add(str(coll))
+        original = item.get("original_document_name")
+        document = item.get("document_name")
+        if original and document and str(document) != str(original):
+            prefixed = True
+    return len(collections) > 1 or prefixed
+
+
+def has_collection_provenance(search_results) -> bool:
+    """Whether any fragment of a stored response knows its collection."""
+    return any(
+        isinstance(item, dict)
+        and (item.get("collection_name") or item.get("collection_display_name"))
+        for item in _result_items(search_results)
+    )
+
+
+def collection_citation_instruction(
+    search_results, system_prompt_with_enumerated_documents: bool
+) -> str | None:
+    """Citation instruction for a multi-collection RAG context, if needed."""
+    if not is_multi_collection_context(search_results):
+        return None
+    return (
+        MULTI_COLLECTION_ENUMERATED_INSTRUCTION
+        if system_prompt_with_enumerated_documents
+        else MULTI_COLLECTION_CITATION_INSTRUCTION
+    )
+
+
 class GenerativeModelConfig:
     """
     Konfigurator modeli generatywnych.
@@ -287,8 +358,17 @@ class GenerativeModelControllerApi:
             if not len(request_data["texts"]):
                 return None, None
 
-        if system_prompt is not None and len(system_prompt.strip()):
-            request_data["system_prompt"] = system_prompt
+        effective_system_prompt = system_prompt
+        instruction = collection_citation_instruction(
+            search_results, system_prompt_with_enumerated_documents
+        )
+        if instruction is not None:
+            base = system_prompt.strip() if isinstance(system_prompt, str) else ""
+            effective_system_prompt = (
+                f"{base}\n\n{instruction}" if base else instruction
+            )
+        if isinstance(effective_system_prompt, str) and effective_system_prompt.strip():
+            request_data["system_prompt"] = effective_system_prompt.strip()
 
         _r_client = self._create_router_client(qa_gen_model)
         generate = (
@@ -311,13 +391,35 @@ class GenerativeModelControllerApi:
                     "Generated answer contains unknown citation numbers"
                 )
 
-        if response_metadata is not None and system_prompt_with_enumerated_documents:
-            response_metadata.update(generated_answer.model_dump())
-            response_metadata["citations"] = request_data["enumerated_documents"]
-            if rag_context is not None:
-                response_metadata["citation_registry"] = rag_context["registry"]
-                response_metadata["answer_source"] = (
-                    "history" if rag_context["history_only"] else "rag"
+        if response_metadata is not None:
+            if system_prompt_with_enumerated_documents:
+                response_metadata.update(generated_answer.model_dump())
+                response_metadata["citations"] = request_data[
+                    "enumerated_documents"
+                ]
+                if rag_context is not None:
+                    response_metadata["citation_registry"] = rag_context["registry"]
+                    response_metadata["answer_source"] = (
+                        "history" if rag_context["history_only"] else "rag"
+                    )
+            elif is_multi_collection_context(search_results):
+                # The legacy prompt has no numbered fragments, but the UI
+                # still needs a source list with the collection of each cited
+                # document.  Derive it from the same chunks that built the
+                # context so the badges cannot drift from the answer.
+                response_metadata.update(generated_answer.model_dump())
+                results_dict = (
+                    search_results
+                    if isinstance(search_results, dict)
+                    else {
+                        str(idx): item
+                        for idx, item in enumerate(search_results or [])
+                    }
+                )
+                response_metadata["citations"] = (
+                    convert_search_results_to_enumerated_documents(
+                        results_dict, which_docs
+                    )
                 )
 
         generation_time = generated_answer.generation_time
@@ -610,6 +712,15 @@ class GenerativeModelController:
         UserQueryResponseAnswer | None
             The newly created answer record, or ``None`` on failure.
         """
+        # A multi-collection answer must use the numbered RAG mode: the UI
+        # turns [1], [2]… into clickable footnotes pointing at the source list.
+        # A one-collection response keeps whatever mode the caller requested.
+        effective_query_options = dict(query_options or {})
+        if is_multi_collection_context(
+            getattr(user_response, "detailed_results_json", None)
+        ):
+            effective_query_options["system_prompt_with_enumerated_documents"] = True
+
         generation_options = self._prepare_generation_options(query_options)
         response_metadata = {}
 
@@ -622,7 +733,7 @@ class GenerativeModelController:
                 use_doc_names_in_response=query_options["use_doc_names_in_response"],
                 generation_options=generation_options,
                 system_prompt=system_prompt,
-                system_prompt_with_enumerated_documents=query_options.get(
+                system_prompt_with_enumerated_documents=effective_query_options.get(
                     "system_prompt_with_enumerated_documents", False
                 ),
                 response_metadata=response_metadata,

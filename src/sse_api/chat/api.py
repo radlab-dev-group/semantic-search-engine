@@ -28,7 +28,12 @@ from sse_api.core.validation import (
     boolean,
     options_object,
     search_options,
+    collection_names,
+    multi_collection_mode,
+    DEFAULT_MULTI_COLLECTION_MODE,
+    MULTI_COLLECTION_MODES,
 )
+from sse_api.engine.core.multi_collection import dedupe_collection_names
 
 from sse_api.system.core.decorators import get_organisation_user
 
@@ -70,10 +75,18 @@ class NewChat(APIView):
     """
 
     required_params = []
-    optional_params = ["options", "collection_name", "search_options"]
+    optional_params = [
+        "options",
+        "collection_name",
+        "collection_names",
+        "multi_collection_mode",
+        "search_options",
+    ]
     input_validators = {
         "options": options_object,
         "collection_name": optional_text,
+        "collection_names": collection_names,
+        "multi_collection_mode": multi_collection_mode,
         "search_options": search_options,
     }
 
@@ -89,24 +102,42 @@ class NewChat(APIView):
         if "options" in request_params(request):
             options_dict = request_params(request).get("options")
 
-        collection = None
-        collection_name = request.data.get("collection_name", None)
-        if collection_name is not None and len(collection_name.strip()):
-            collection = RelationalDBController.get_collection(
-                collection_name=collection_name, created_by=organisation_user
+        params = request_params(request)
+        collection_name = params.get("collection_name", None)
+        raw_names = params.get("collection_names", None)
+        target_names = dedupe_collection_names(raw_names)
+        if not target_names and collection_name is not None and len(collection_name.strip()):
+            target_names = dedupe_collection_names([collection_name])
+
+        collections = []
+        for name in target_names:
+            coll = RelationalDBController.get_collection(
+                collection_name=name, created_by=organisation_user
             )
-            if collection is None:
+            if coll is None:
                 return response_with_status(
                     status=False,
                     language=language,
                     error_name=COLLECTION_NOT_FOUND,
                     response_body=None,
                 )
+            collections.append(coll)
+        collection = collections[0] if collections else None
 
         search_options_dict = None
-        search_options = request_params(request).get("search_options", None)
+        search_options = params.get("search_options", None)
         if search_options is not None and len(search_options):
-            search_options_dict = search_options
+            search_options_dict = dict(search_options)
+        if target_names:
+            search_options_dict = dict(search_options_dict or {})
+            search_options_dict["collection_names"] = target_names
+            mode = (
+                params.get("multi_collection_mode")
+                or search_options_dict.get("multi_collection_mode")
+                or DEFAULT_MULTI_COLLECTION_MODE
+            )
+            if mode in MULTI_COLLECTION_MODES:
+                search_options_dict["multi_collection_mode"] = mode
 
         new_chat = self.chat_controller.new_chat(
             organisation_user=organisation_user,
@@ -115,11 +146,18 @@ class NewChat(APIView):
             search_options=search_options_dict,
         )
 
+        response_body = {"chat": ChatSerializer(new_chat, many=False).data}
+        if target_names:
+            response_body["collection_name"] = target_names[0]
+            response_body["collection_names"] = target_names
+            response_body["multi_collection_mode"] = (search_options_dict or {}).get(
+                "multi_collection_mode"
+            )
         return response_with_status(
             status=True,
             language=language,
             error_name=None,
-            response_body={"chat": ChatSerializer(new_chat, many=False).data},
+            response_body=response_body,
         )
 
 
@@ -140,12 +178,20 @@ class AddUserMessageToChatWithSystemResponse(APIView):
     chat_controller = ChatController(add_to_db=True)
 
     required_params = ["chat_id", "user_message", "options"]
-    optional_params = ["collection_name", "search_options", "system_prompt"]
+    optional_params = [
+        "collection_name",
+        "collection_names",
+        "multi_collection_mode",
+        "search_options",
+        "system_prompt",
+    ]
     input_validators = {
         "chat_id": identifier,
         "user_message": required_text,
         "options": options_object,
         "collection_name": optional_text,
+        "collection_names": collection_names,
+        "multi_collection_mode": multi_collection_mode,
         "search_options": search_options,
         "system_prompt": optional_text,
     }
@@ -200,10 +246,12 @@ class AddUserMessageToChatWithSystemResponse(APIView):
         else:
             system_prompt = None
 
+        params = request_params(request)
         search_options_dict = {}
-        if "search_options" in request_params(request):
-            search_options_dict = request_params(request).get("search_options")
-        collection_name = request_params(request).get("collection_name", None)
+        if "search_options" in params:
+            search_options_dict = dict(params.get("search_options") or {})
+        collection_name = params.get("collection_name", None)
+        raw_names = params.get("collection_names", None)
 
         """
         search options dict
@@ -250,21 +298,58 @@ class AddUserMessageToChatWithSystemResponse(APIView):
                 response_body=None,
             )
 
-        if collection_name is None and chat_obj.collection_id is not None:
-            collection_name = chat_obj.collection.name
-        collection = None
-        if collection_name is not None and collection_name.strip():
-            collection = RelationalDBController.get_collection(
-                collection_name=collection_name, created_by=organisation_user
+        chat_saved_options = (
+            chat_obj.search_options
+            if isinstance(chat_obj.search_options, dict)
+            else {}
+        )
+        explicit = raw_names is not None or collection_name is not None
+        target_names = dedupe_collection_names(raw_names)
+        if not target_names and raw_names is None and collection_name is not None:
+            if collection_name.strip():
+                target_names = dedupe_collection_names([collection_name])
+        if not target_names and not explicit:
+            target_names = dedupe_collection_names(
+                chat_saved_options.get("collection_names")
             )
-
-        if collection is None:
+            if not target_names and chat_obj.collection_id is not None:
+                target_names = [chat_obj.collection.name]
+        if not target_names:
+            # No explicit scope, nothing saved on the chat and no primary
+            # collection: RAG chat has nowhere to search.
             return response_with_status(
                 status=False,
                 language=language,
                 error_name=COLLECTION_NOT_FOUND,
                 response_body=None,
             )
+
+        collections = []
+        for name in target_names:
+            coll = RelationalDBController.get_collection(
+                collection_name=name, created_by=organisation_user
+            )
+            if coll is None:
+                return response_with_status(
+                    status=False,
+                    language=language,
+                    error_name=COLLECTION_NOT_FOUND,
+                    response_body=None,
+                )
+            collections.append(coll)
+        collection = collections[0] if collections else None
+
+        if target_names:
+            search_options_dict["collection_names"] = target_names
+            mode = (
+                params.get("multi_collection_mode")
+                or search_options_dict.get("multi_collection_mode")
+                or chat_saved_options.get("multi_collection_mode")
+                or DEFAULT_MULTI_COLLECTION_MODE
+            )
+            if mode in MULTI_COLLECTION_MODES:
+                search_options_dict["multi_collection_mode"] = mode
+        collection_name = target_names[0] if target_names else None
 
         history, last_user_message = self.chat_controller.add_user_message(
             chat=chat_obj,
@@ -277,6 +362,7 @@ class AddUserMessageToChatWithSystemResponse(APIView):
             self.chat_controller.generate_assistant_message_cs_rag(
                 chat=chat_obj,
                 collection=collection,
+                collections=collections,
                 last_user_message=last_user_message,
                 history=history,
                 options=options_dict,
@@ -438,16 +524,32 @@ class GetSavedChatByHash(APIView):
             * ``is_read_only`` – ``chat.read_only`` flag or ``None``,
             * ``chat_history`` – serialized list of messages.
         """
-        return {
+        chat_options = (
+            chat.search_options
+            if chat is not None and isinstance(chat.search_options, dict)
+            else {}
+        )
+        saved_names = chat_options.get("collection_names")
+        if not isinstance(saved_names, list):
+            saved_names = []
+        if not saved_names and chat is not None and chat.collection_id is not None:
+            saved_names = [chat.collection.name]
+        row = {
             "chat_id": chat.pk if chat is not None else None,
             "is_read_only": chat.read_only if chat else None,
             "collection_name": (
                 chat.collection.name
                 if chat is not None and chat.collection_id is not None
-                else None
+                else (saved_names[0] if saved_names else None)
             ),
             "chat_history": DeepMessageSerializer(chat_messages, many=True).data,
         }
+        if saved_names:
+            row["collection_names"] = saved_names
+            mode = chat_options.get("multi_collection_mode")
+            if mode:
+                row["multi_collection_mode"] = mode
+        return row
 
 
 class ListOfUserChats(APIView):

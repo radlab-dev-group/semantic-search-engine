@@ -25,16 +25,23 @@ Local module `src/sse_api/authorization/` provides Keycloak and OAuth v1/v2 auth
 
 ### Machine Learning / NLP
 
-| Package | Purpose |
-|---------|---------|
-| `transformers` | Hugging Face model pipelines (tokenizers, T5, cross-encoders) |
-| `torch` | PyTorch deep learning framework |
-| `sentence_transformers` | Sentence embeddings and cross-encoding |
-| `sentencepiece` | Tokenizer for Google models |
-| `spacy` | NLP processing |
-| `fasttext-langdetect` | Language detection |
-| `openai` | OpenAI API client (cloud LLMs) |
-| `huggingface_hub` | Hugging Face model downloads |
+The **engine** (`requirements.txt`) carries no model stack: embedding, reranking, tokenization, truncation,
+denoising, extractive QA and token chunking are HTTP calls to the model service.  The packages of the
+stack live in `requirements-models.txt` and are installed **only on the model host** (or on a
+single-host deployment which wants the in-process fallbacks).
+
+| Package | Installed by | Purpose |
+|---------|--------------|---------|
+| `fasttext-langdetect` | `requirements.txt` | Language detection of the query |
+| `Levenshtein` | `requirements.txt` | Edit distance (denoiser score, ground-truth matching in the evaluation) |
+| `openai` | `requirements.txt` | OpenAI API client (cloud LLMs) |
+| `huggingface_hub` | `requirements.txt` | Hugging Face model downloads |
+| `fastapi` + `uvicorn` | `requirements-models.txt` | HTTP layer of `src/sse_models` |
+| `transformers` | `requirements-models.txt` | Hugging Face model pipelines (tokenizers, T5, cross-encoders, QA) |
+| `torch` | `requirements-models.txt` | PyTorch deep learning framework |
+| `sentence_transformers` | `requirements-models.txt` | Sentence embeddings and cross-encoding (**≥ 5.x** for the `Qwen3-Reranker` scoring head) |
+| `sentencepiece` | `requirements-models.txt` (transitive) | Tokenizer for Google models |
+| `spacy` | extras of `radlab-data` (`ml`, `spacy`, `lang`) | NLP processing, only when a deployment asks for it |
 
 ### Database
 
@@ -47,6 +54,7 @@ Local module `src/sse_api/authorization/` provides Keycloak and OAuth v1/v2 auth
 
 | Package | Purpose |
 |---------|---------|
+| `radlab-data` (≥ 0.0.4) | Document reader of the uploads — light core: loaders, `Document`, `DirectoryFileReader`, `TextUtils` import without `torch` / `transformers` |
 | `markdown` | Markdown parsing |
 | `python-docx` | Word document handling |
 | `pypdf` | PDF parsing |
@@ -77,7 +85,7 @@ Installed at deployment via `src/sse_api/initialize.sh`:
 
 | Package | Source | Purpose |
 |---------|--------|---------|
-| `radlab-data` | GitHub (`radlab-dev-group/radlab-data`) | Internal preprocessing pipeline and text utilities |
+| `radlab-data` | **PyPI** (`radlab-data>=0.0.4`, a regular entry of `requirements.txt`) | Document reader and text utilities of the uploads; the model stack sits in its extras (`ml`, `spacy`, `lang`, `tables`, `all`) |
 | `llm-router` | Local checkout (installed by `initialize.sh`; the published `radlab-llm-router` is no longer in `requirements.txt`) | LLM routing client for local model API; the build must provide `rewrite_query`, `generative_answer_with_citations` and `enumerated_documents` |
 
 ---
@@ -160,7 +168,10 @@ Handles async background tasks (document ingestion, indexing). Disabled by defau
 
 ## ML Models (Local Files)
 
-Models are loaded from `/mnt/data2/llms/models/radlab-open/` and defined in config files:
+Models are loaded from `/mnt/data2/llms/models/radlab-open/` and defined in config files.  They are
+loaded **by the model service** (`src/sse_models`, `requirements-models.txt`) when
+`SSE_MODEL_SERVICE_ENABLED=1`; the engine process loads them only for the in-process fallback.  The
+`device` of an entry is a per-model torch device string (`cpu`, `cuda:0`, `cuda:1`, …).
 
 ### Embedders (`configs/embedders.json`)
 
@@ -178,11 +189,12 @@ Models are loaded from `/mnt/data2/llms/models/radlab-open/` and defined in conf
 |-------|-----------|--------|
 | `radlab/polish-cross-encoder` | 1024 | cuda:0 |
 
-### Denoiser (`configs/models.json`)
+### Denoiser and extractive QA (`configs/models.json`)
 
-| Model | Target |
-|-------|--------|
-| `radlab/polish-denoiser-t5-base` | cuda:0 |
+| Model | Target | Role of the service |
+|-------|--------|---------------------|
+| `radlab/polish-denoiser-t5-base` | cuda:0 | `denoise` (`POST /v1/denoise`) |
+| the `extractive_qa` entry (`model_name`, `model_path`, `device`) | cuda:0 | `extractive_qa` (`POST /v1/extractive_qa`) |
 
 ---
 
@@ -191,7 +203,8 @@ Models are loaded from `/mnt/data2/llms/models/radlab-open/` and defined in conf
 Used for local development of PostgreSQL and Milvus services:
 
 - **PostgreSQL:** `scripts/admin/postgres.sh` — `docker run` with credentials from config
-- **Milvus:** `milvusdb/milvus:v3.0.3` — standalone container, ports 19530/19121
+- **Milvus:** `milvusdb/milvus:v3.0.6` (`MILVUS_IMAGE` in `run.sh`) — standalone container, ports 19530/19121
+  (`docker-compose.yml` still pins `v3.0.3`; the two are not the same image)
 
 ---
 
@@ -200,6 +213,7 @@ Used for local development of PostgreSQL and Milvus services:
 | Directory | Purpose |
 |-----------|---------|
 | `mcp/` | Model Context Protocol server implementations (FastMCP servers and Ollama client) |
-| `src/sse_tools/` | Standalone admin utilities, evaluation scripts (BLEU, ROUGE scoring), and document converters |
+| `src/sse_tools/` | Standalone admin utilities, evaluation scripts (BLEU, ROUGE, IR metrics, hyperparameter tuner), and document converters |
+| `src/sse_models/` | Standalone model service (embed, rerank, tokenize, truncate, denoise, extractive QA, token chunking — FastAPI, own `requirements-models.txt`) |
 | `sse_lib/` | Standalone Python client library of the SSE REST API (installable with pip) |
 | `scripts/` | Shell utility scripts for infrastructure management |

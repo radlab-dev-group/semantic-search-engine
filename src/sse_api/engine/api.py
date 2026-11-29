@@ -17,6 +17,10 @@ from sse_api.core.validation import (
     search_options,
     generation_options,
     rating_integer,
+    collection_names,
+    multi_collection_mode,
+    DEFAULT_MULTI_COLLECTION_MODE,
+    MULTI_COLLECTION_MODES,
 )
 from sse_api.core.errors import error_response
 from sse_api.core.errors_list import INVALID_PARAMS
@@ -44,23 +48,31 @@ from sse_api.engine.controllers.models_logic.generative import (
 from sse_api.engine.controllers.models_logic.embedders_rerankers import (
     EmbeddingModelsConfig,
 )
+from sse_api.engine.core.multi_collection import (
+    dedupe_collection_names,
+)
 
 
 class SearchWithOptions(APIView):
-    """
-    sample_options = {
-        "categories": [],
-        "documents_names": [],
-        "max_results": 50,
-        "rerank_results": False,
-        "return_with_factored_fields": False,
-    }
+    """Search one collection or merge the results of several of them.
+
+    ``collection_name`` is kept for backwards compatibility: callers which
+    send only that field get the traditional single-collection response.
+    ``collection_names`` accepts a list (a JSON string in a form body) and
+    ``options.multi_collection_mode`` selects the aggregation strategy.
     """
 
-    required_params = ["collection_name", "query_str", "options"]
-    optional_params = ["ignore_question_lang_detect"]
+    required_params = ["query_str", "options"]
+    optional_params = [
+        "collection_name",
+        "collection_names",
+        "multi_collection_mode",
+        "ignore_question_lang_detect",
+    ]
     input_validators = {
-        "collection_name": required_text,
+        "collection_name": optional_text,
+        "collection_names": collection_names,
+        "multi_collection_mode": multi_collection_mode,
         "query_str": required_text,
         "options": search_options,
         "ignore_question_lang_detect": boolean,
@@ -74,34 +86,77 @@ class SearchWithOptions(APIView):
     def post(self, language, organisation_user, request):
         params = request_params(request)
         query_str = params.get("query_str")
-        collection_name = params.get("collection_name")
-        options_dict = params.get("options")
+        options_dict = dict(params.get("options") or {})
         ignore_question_lang_detect = params.get(
             "ignore_question_lang_detect", False
         )
 
-        collection = RelationalDBController.get_collection(
-            collection_name=collection_name, created_by=organisation_user
+        target_collection_names = dedupe_collection_names(
+            params.get("collection_names") or []
         )
-        if collection is None:
-            return response_with_status(
-                status=False,
-                language=language,
-                error_name=COLLECTION_ACCESS_DENIED,
-                response_body={},
-            )
+        legacy_name = params.get("collection_name")
+        if not target_collection_names and isinstance(legacy_name, str):
+            target_collection_names = dedupe_collection_names([legacy_name])
+        if not target_collection_names:
+            return error_response(INVALID_PARAMS, language)
 
-        # What the request does not say, the collection decides: the saved
-        # profile of the collection fills every missing option, and the
-        # engine's own defaults fill what the collection does not declare.
-        if hasattr(collection, "apply_search_defaults"):
-            options_dict = collection.apply_search_defaults(options_dict)
+        # The mode can come from the options object (the documented place) or
+        # from a top-level form field sent by older UI builds.
+        mode = (
+            params.get("multi_collection_mode")
+            or options_dict.get("multi_collection_mode")
+            or DEFAULT_MULTI_COLLECTION_MODE
+        )
+        if mode not in MULTI_COLLECTION_MODES:
+            mode = DEFAULT_MULTI_COLLECTION_MODE
+        options_dict["multi_collection_mode"] = mode
+        # Remembered on the UserQuery: the history of a multi-collection
+        # search has one ``collection`` FK but knows the whole selection.
+        options_dict["collection_names"] = target_collection_names
+
+        collections = []
+        for cname in target_collection_names:
+            coll = RelationalDBController.get_collection(
+                collection_name=cname, created_by=organisation_user
+            )
+            if coll is None:
+                return response_with_status(
+                    status=False,
+                    language=language,
+                    error_name=COLLECTION_ACCESS_DENIED,
+                    response_body={},
+                )
+            collections.append(coll)
 
         sse_engin_config_path = os.path.join(CONFIG_DIR, "milvus_config.json")
-        results = SearchQueryController.new_query(
+
+        if len(collections) == 1:
+            collection = collections[0]
+            # What the request does not say, the collection decides: the saved
+            # profile of the collection fills every missing option, and the
+            # engine's own defaults fill what the collection does not declare.
+            if hasattr(collection, "apply_search_defaults"):
+                options_dict = collection.apply_search_defaults(options_dict)
+            results = SearchQueryController.new_query(
+                query_str=query_str,
+                search_options_dict=options_dict,
+                collection=collection,
+                organisation_user=organisation_user,
+                sse_engin_config_path=sse_engin_config_path,
+                ignore_question_lang_detect=ignore_question_lang_detect,
+                annotate_collection=True,
+            )
+            return response_with_status(
+                status=True,
+                language=language,
+                error_name=None,
+                response_body=results,
+            )
+
+        query_response_result = SearchQueryController.new_query_in_collections(
             query_str=query_str,
             search_options_dict=options_dict,
-            collection=collection,
+            collections=collections,
             organisation_user=organisation_user,
             sse_engin_config_path=sse_engin_config_path,
             ignore_question_lang_detect=ignore_question_lang_detect,
@@ -111,7 +166,7 @@ class SearchWithOptions(APIView):
             status=True,
             language=language,
             error_name=None,
-            response_body=results,
+            response_body=query_response_result,
         )
 
 

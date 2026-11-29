@@ -138,6 +138,12 @@ class ApiContractTest(unittest.TestCase):
         # one path the public API goes through; the keys are all distinct
         # enough to be found across the server tree.
         consumed = _consumed_keys(r'search_params\.get\("([a-z_]+)"')
+        # ``multi_collection_mode`` is read by the view (``options_dict``) and
+        # not by the search controller: the mode decides how several
+        # collections are merged, not how one of them is searched.
+        consumed |= _consumed_keys(
+            r'options_dict\.get\("([a-z_]+)"', only=("engine/api.py",)
+        )
         self.assertEqual(
             _option_fields(SearchOptions),
             consumed,

@@ -181,6 +181,63 @@ JSONField `query_options`. Nie trzeba wykonywać migracji schematu bazy.
 W zaktualizowanym kliencie Python można użyć
 `SearchOptions(keywords=[...], keywords_match="any")` lub słownika opcji.
 
+### Wyszukiwanie w wielu kolekcjach: `collection_names`
+
+`POST /api/search_with_options` przyjmuje `collection_names` (lista nazw lub
+lista zakodowana jako JSON w formularzu) obok dotychczasowego
+`collection_name`. Gdy podano tylko jedną kolekcję, endpoint zachowuje się jak
+dawniej, a każdy wynik dostaje dodatkowe pola `collection_name`,
+`collection_display_name` i `original_document_name` (nazwa dokumentu bez
+zmian). Dla kilku kolekcji `options.multi_collection_mode` wybiera agregację:
+
+* `per_collection` — każda kolekcja zwraca do `options.max_results` fragmentów,
+  a wszystkie trafiają do jednej puli (`N × max_results` wyników);
+* `global_limit` (domyślnie) — fragmenty ze wszystkich kolekcji są razem
+  sortowane po `score` i odcinane do `options.max_results`.
+
+Wyniki wielokolekcyjne mają `document_name` z prefiksem kolekcji, np.
+`[Kolekcja B] regulamin.pdf`, oraz pola pochodzenia; statystyki `stats` są
+przeliczane globalnie (`score_weighted_scaled` sumuje się do `1.0`), więc
+`POST /api/generative_answer` może z nich bezpośrednio wybrać dokumenty.
+System prompt generatywny wymusza tryb ponumerowanych fragmentów: odpowiedź
+zawiera krótkie odnośniki `[1]`, `[2]`…, a metadane odpowiedzi (`citations`)
+zawierają numer, kolekcję, dokument i stronę każdego źródła. UI zamienia te
+odnośniki w klikalne przypisy prowadzące do listy źródeł. Starsze odpowiedzi z
+cytatami `[[Kolekcja: X] dokument.pdf]` są również rozpoznawane.
+Filtry nazw dokumentów jednej kolekcji (`documents`, `categories`,
+`relative_paths`, `templates`, `metadata_filters`) są pomijane w zapytaniach
+wielokolekcyjnych, aby nie wyciszyć wyników pozostałych kolekcji. Pełna lista
+wybranych kolekcji i tryb są zapisywane w `UserQuery.query_options`, dzięki
+czemu historia wyszukiwań nie traci informacji o zasięgu zapytania.
+
+```json
+{
+  "collection_name": "hr",
+  "collection_names": ["hr", "finance"],
+  "query_str": "Ile dni urlopu przysługuje pracownikowi?",
+  "options": {"max_results": 10, "multi_collection_mode": "global_limit"}
+}
+```
+
+Kolejność scalania w `global_limit` nie opiera się na surowym `score`:
+podobieństwo cosine, wartość RRF i wynik wyszukiwania pełnotekstowego to różne
+skale, więc trafienia są porównywane po `score_normalized` (rzutowanym na
+`[0, 1]` przez wyszukiwanie **każdej** kolekcji), a `score` i `rerank_score`
+zostają jedynie jako wartości zapasowe. `stats` zawierają wyłącznie dokumenty,
+które przeszły odcięcie, a ich `score_weighted_scaled` jest liczone od nowa
+globalnie (suma nadal wynosi `1.0`); fragment, którego dokument nie ma wiersza
+w `stats`, dostaje go, bo generowanie wybiera dokumenty właśnie z `stats`.
+Kolekcja, do której użytkownik nie ma dostępu, przerywa całe żądanie
+(`COLLECTION_ACCESS_DENIED`) zamiast po cichu zawężać zasięg. Wybór jednej
+kolekcji w `collection_names` zachowuje się jak dawne `collection_name`.
+
+Ta sama para parametrów działa w `new_chat` i `add_user_message`: zasięg jest
+zapisywany w opcjach czatu, a `get_chat_by_hash` zwraca `collection_names` i
+`multi_collection_mode`. Pamięć rozmowy (`scoped_history`) uznaje turę za
+własną, gdy zapytanie trafiło w **którąkolwiek** z wybranych kolekcji; dwie
+selekcje tych samych kolekcji (różniące się kolejnością lub duplikatami) to
+jeden zasięg.
+
 W polu `stats` (statystyki na poziomie dokumentu) każdy wynik z chunka jest
 najpierw normalizowany do przedziału `[0, 1]` -- w zależności od etapu
 wyszukiwania jest to podobieństwo cosine, wartość RRF lub logit
@@ -504,6 +561,30 @@ client.embedders_info()  # vector_size, device, max_model_length
 `IndexingOptions` wysyła klucze fragmentowania tylko wtedy, gdy zostały ustawione,
 a `Collection.chunking` / `Collection.strict_chunking` odczytują ustawienia
 kolekcji z `metadata_json`.
+
+Profil kolekcji i ocena wiedzy mają własne metody klienta:
+
+```python
+saved = client.set_collection_options(
+    "my_docs",
+    search_options={"dense_weight": 0.6, "lexical_weight": 0.4, "rrf_k": 60},
+    generative_model="radlab/pLLama-3-8B-DPO-L",
+    temperature=0.2,
+)
+saved.default_search_options, saved.default_generation_options
+
+client.rate_knowledge("my_docs", "regulamin.pdf", "good")
+collection = client.get_collection("my_docs")  # ten sam profil, odczytany z GET collections
+```
+
+`set_collection_options` zmienia dokładnie te klucze, które podano, i zwraca
+kolekcję odczytaną po zmianie; `rate_knowledge` wysyła głos `"good"` / `"bad"`
+do `update_knowledge_quality`, gdzie licznik rośnie monotonicznie (powtórzony
+głos nie cofa licznika). `Collection.default_search_options`,
+`default_generation_options` i `default_generative_model` udostępniają profil
+zapamiętany na kolekcji, a `SearchOptions` zna `dense_weight`,
+`lexical_weight`, `rrf_k`, `min_similarity`, `max_chunks_per_document` i
+`metadata_filter_groups`.
 
 ### Liczniki dokumentów kolekcji
 

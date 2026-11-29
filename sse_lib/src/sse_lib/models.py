@@ -233,6 +233,22 @@ class SearchHit:
     document_id: Optional[int] = None
     char_start: Optional[int] = None
     char_end: Optional[int] = None
+    #: Origin of the hit.  In a multi-collection search ``document_name`` is
+    #: prefixed with the collection (``[Kolekcja B] doc.pdf``) and
+    #: ``original_document_name`` keeps the bare name.
+    collection_name: Optional[str] = None
+    collection_display_name: Optional[str] = None
+    original_document_name: Optional[str] = None
+
+    @property
+    def collection_label(self) -> str:
+        """Human readable name of the collection the hit came from."""
+        return self.collection_display_name or self.collection_name or ""
+
+    @property
+    def document_label(self) -> str:
+        """Name of the document without the collection prefix."""
+        return self.original_document_name or self.document_name or ""
 
     @classmethod
     def from_api(cls, data: Any) -> "SearchHit":
@@ -255,6 +271,9 @@ class SearchHit:
             document_id=payload.get("document_id"),
             char_start=payload.get("char_start"),
             char_end=payload.get("char_end"),
+            collection_name=payload.get("collection_name"),
+            collection_display_name=payload.get("collection_display_name"),
+            original_document_name=payload.get("original_document_name"),
         )
 
 
@@ -269,6 +288,13 @@ class SearchResponse:
     detailed_results: Any = field(default_factory=dict)
     structured_results: List[Any] = field(default_factory=list)
     template_prompts: List[Any] = field(default_factory=list)
+    #: Collections the query searched.  The server reports them only for a
+    #: multi-collection search; a single-collection answer leaves it empty.
+    collection_names: List[str] = field(default_factory=list)
+    multi_collection_mode: Optional[str] = None
+    #: ``score_scale`` of every collection of a multi-collection search
+    #: (``{"col_a": "cosine", "col_b": "rrf"}``).
+    collection_score_scales: Dict[str, Any] = field(default_factory=dict)
     raw: Dict[str, Any] = field(default_factory=dict)
 
     @classmethod
@@ -284,6 +310,19 @@ class SearchResponse:
             detailed_results=results.get("detailed_results", {}),
             structured_results=_as_list(results.get("structured_results")),
             template_prompts=_as_list(payload.get("template_prompts")),
+            collection_names=[
+                str(name)
+                for name in _as_list(
+                    results.get("collection_names")
+                    or payload.get("collection_names")
+                )
+                if name
+            ],
+            multi_collection_mode=(
+                results.get("multi_collection_mode")
+                or payload.get("multi_collection_mode")
+            ),
+            collection_score_scales=_as_dict(results.get("collection_score_scales")),
             raw=payload,
         )
 
@@ -368,6 +407,10 @@ class SearchHistory:
     created_on: Optional[str] = None
     collection_id: Optional[int] = None
     collection_name: Optional[str] = None
+    #: Whole selection of a multi-collection query (its ``UserQuery`` row
+    #: belongs to the first collection only), and the mode it was run with.
+    collection_names: List[str] = field(default_factory=list)
+    multi_collection_mode: Optional[str] = None
     query_options: Dict[str, Any] = field(default_factory=dict)
     results: Dict[str, Any] = field(default_factory=dict)
     stats: Dict[str, Any] = field(default_factory=dict)
@@ -417,6 +460,20 @@ class SearchHistory:
             created_on=payload.get("created_on"),
             collection_id=payload.get("collection_id"),
             collection_name=payload.get("collection_name"),
+            collection_names=[
+                str(name)
+                for name in _as_list(
+                    payload.get("collection_names")
+                    or _as_dict(payload.get("query_options")).get("collection_names")
+                )
+                if name
+            ],
+            multi_collection_mode=(
+                payload.get("multi_collection_mode")
+                or _as_dict(payload.get("query_options")).get(
+                    "multi_collection_mode"
+                )
+            ),
             query_options=_as_dict(payload.get("query_options")),
             results=results,
             stats=_as_dict(stats),
@@ -565,18 +622,38 @@ class Chat:
     collection: Optional[int] = None
     created_at: Optional[str] = None
     options: Dict[str, Any] = field(default_factory=dict)
+    search_options: Dict[str, Any] = field(default_factory=dict)
+    #: Scope the chat was created with: the whole selection and its mode.
+    collection_name: Optional[str] = None
+    collection_names: List[str] = field(default_factory=list)
+    multi_collection_mode: Optional[str] = None
     raw: Dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_api(cls, body: Any) -> "Chat":
         """Build a chat from the ``body`` of the ``new_chat`` call."""
-        payload = _as_dict(_as_dict(body).get("chat"))
+        outer = _as_dict(body)
+        payload = _as_dict(outer.get("chat"))
         return cls(
             id=payload.get("id"),
             organisation_user=payload.get("organisation_user"),
             collection=payload.get("collection"),
             created_at=payload.get("created_at"),
             options=_as_dict(payload.get("options")),
+            search_options=_as_dict(payload.get("search_options")),
+            collection_name=outer.get("collection_name")
+            or payload.get("collection_name"),
+            collection_names=[
+                str(name)
+                for name in _as_list(
+                    outer.get("collection_names") or payload.get("collection_names")
+                )
+                if name
+            ],
+            multi_collection_mode=(
+                outer.get("multi_collection_mode")
+                or payload.get("multi_collection_mode")
+            ),
             raw=payload,
         )
 
@@ -658,6 +735,10 @@ class ChatHistory:
     chat_id: Optional[int] = None
     is_read_only: Optional[bool] = None
     collection_name: Optional[str] = None
+    #: Whole scope of a chat created over several collections; empty when the
+    #: chat is bound to one collection.
+    collection_names: List[str] = field(default_factory=list)
+    multi_collection_mode: Optional[str] = None
     messages: List[ChatMessage] = field(default_factory=list)
     raw: Dict[str, Any] = field(default_factory=dict)
 
@@ -669,6 +750,12 @@ class ChatHistory:
             chat_id=payload.get("chat_id"),
             is_read_only=payload.get("is_read_only"),
             collection_name=payload.get("collection_name"),
+            collection_names=[
+                str(name)
+                for name in _as_list(payload.get("collection_names"))
+                if name
+            ],
+            multi_collection_mode=payload.get("multi_collection_mode"),
             messages=[
                 ChatMessage.from_api(entry)
                 for entry in _as_list(payload.get("chat_history"))

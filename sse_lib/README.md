@@ -146,6 +146,8 @@ The fake session returns real `requests.Response` objects with the envelope
 | `delete_documents(collection, documents=None, document_ids=None)` | `POST delete_documents` |
 | `delete_collection(collection)` | `POST delete_collection` |
 | `set_documents_use_in_search(collection, documents=None, document_ids=None, use_in_search=False)`, `deactivate_documents(...)`, `activate_documents(...)` | `POST set_documents_use_in_search` |
+| `set_collection_options(collection, search_options=..., generation_options=..., generative_model=..., temperature=..., repetition_penalty=..., top_p=..., top_k=..., typical_p=..., max_new_tokens=...)` | `POST set_collection_options` — changes exactly the keys passed, then re-reads the collection |
+| `rate_knowledge(collection, document, quality)` | `POST update_knowledge_quality` — monotonic per-document vote (`"good"` / `"bad"`) |
 | `list_question_templates()` | `GET question_templates` |
 | `list_filter_options()` | `GET filter_options` |
 | `search(collection, query, options, ...)` | `POST search_with_options` |
@@ -164,7 +166,12 @@ The fake session returns real `requests.Response` objects with the envelope
 Collections may be passed as a name, a `Collection` returned by
 `create_collection()` / `list_collections()`, or any mapping with a `name` key.
 A `Collection` also carries the settings of the collection: `metadata_json`,
-`chunking` (`{}` when none was declared) and `strict_chunking`.
+`chunking` (`{}` when none was declared), `strict_chunking`, and the two
+profiles the server completes with the engine defaults —
+`default_search_options` / `default_generation_options`, plus
+`default_generative_model` (`""` when the collection pins no model).  The
+`model_embedder` and `model_reranker` of a collection are part of the same
+payload.
 
 Rewrite a follow-up before searching, then request an answer with citations:
 
@@ -199,6 +206,11 @@ The answer of `GET collections` also carries the counters of the collection:
 did not send them — and `document_count_or_zero` / `active_document_count_or_zero`
 turn the missing counters into `0`.
 
+Every hit of `search()` also carries the provenance the server annotates:
+`collection_name`, `collection_display_name` and `original_document_name`
+(available in `SearchHit.raw`), and the `similarity` of a chunk survives a
+hybrid fusion — it is `None` only for a chunk the full-text leg alone found.
+
 `GET documents` has two views.  The default one lists the names of the
 documents which take part in the search (`list_documents()`); with
 `with_disabled=True` — and always in `list_document_details()` — the server
@@ -207,8 +219,29 @@ flag.  Those identifiers are what `document_ids[]` of `delete_documents` and
 `set_documents_use_in_search` expects.
 
 `send_chat_message(..., collection="my_docs")` requires an explicit collection,
-even if the chat was created with one: the current server resolves the collection
-from each message request. Omitting it raises `SSEValueError` before sending.
+even if the chat was created with one: the client refuses to guess the scope and
+raises `SSEValueError` before sending.  The server itself remembers the scope of
+a chat: its search options are stored on the chat (`Chat.search_options`) and a
+message which names no collection keeps searching the ones the chat was created
+with.  The server accepts
+`collection_names[]` and `multi_collection_mode` on `new_chat` and
+`add_user_message`, but this release of the client does not wrap them yet:
+reach them through the escape hatch, which sends the same payload
+`new_chat` would build plus the two fields —
+
+```python
+client.request("POST", "new_chat", {
+    "collection_names": ["hr", "finance"],
+    "multi_collection_mode": "global_limit",
+    "options": {"system_prompt_with_enumerated_documents": True},
+})
+```
+
+`get_chat_by_hash()` then answers with `collection_names` and
+`multi_collection_mode` next to `collection_name`, and the `Chat` object keeps
+them in `.raw`.  A multi-collection RAG answer is forced into the numbered
+citation mode by the server, so `citations` always carries the collection of
+every source.
 
 Set `api_prefix=""` for deployments without an API path prefix; an explicitly
 provided empty prefix overrides `SSE_API_PREFIX`.
@@ -217,7 +250,7 @@ provided empty prefix overrides `SSE_API_PREFIX`.
 
 | Class | Used by | Notes |
 |-------|---------|-------|
-| `SearchOptions` | `search()` | Only the fields that are set are sent; `extra` merges unknown keys |
+| `SearchOptions` | `search()`, `send_chat_message(search_options=)` | Only the fields that are set are sent; `extra` merges unknown keys.  Includes the fusion and diversity knobs `dense_weight`, `lexical_weight`, `rrf_k`, `min_similarity`, `max_chunks_per_document`, the lexical switch `lexical_only` with `keywords` / `keywords_match`, and `metadata_filter_groups` |
 | `IndexingOptions` | `upload_files()`, `index_documents()` | Serialises the five cleaning keys the server reads with `options["..."]`; the two chunk keys and `delete_files_after_indexing` appear only when set, so the collection and the engine decide |
 | `GenerativeOptions` | `generate_answer()`, `send_chat_message()` | `None` fields are dropped; carries `use_doc_names_in_response`, the flag the generator reads from the same `query_options` |
 | `ChatOptions` | `new_chat()`, `send_chat_message()` (`chat_options=`) | The pipeline switches (`use_rag_supervisor`, `use_content_supervisor`, `use_intelligent_query_rewrite`, `query_instruction`, `user_msg_is_rag_question`) and the RAG memory settings (`system_prompt_with_enumerated_documents`, `query_rewrite_model`, `rag_history_max_turns`, `rag_history_max_chars`, `history_only`) merged into the single `options` object the chat endpoints read |

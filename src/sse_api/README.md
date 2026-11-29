@@ -10,6 +10,10 @@ It supports:
 - **Filtering**: Rich metadata‑driven filtering and query‑template matching.
 - RAG (Retrieval‑Augmented Generation) pipelines with locally‑hosted LLMs or OpenAI models.
 - Multi‑user, organisation‑aware access control.
+- Search across **one or several collections at once** (`collection_names`, merged with a global or a
+  per-collection limit and annotated with the collection of every hit).
+- Per-collection **search and RAG profiles** (`POST set_collection_options`), so a client does not repeat the
+  same hyperparameters in every request.
 
 ## Architecture & Packages
 
@@ -102,8 +106,8 @@ Refer to each app’s README (e.g., `chat/README.md`, `data/README.md`) for deta
 ### 1. Create a Collection & Index Documents
 
 ``` bash
-# Create a new collection (POST /api/collections/)
-curl -X POST http://localhost:8271/api/collections/ \
+# Create a new collection (POST /api/new_collection)
+curl -X POST http://localhost:8271/api/new_collection \
   -H "Authorization: Token <your_token>" \
   -H "Content-Type: application/json" \
   -d '{
@@ -113,7 +117,7 @@ curl -X POST http://localhost:8271/api/collections/ \
         "model_embedder": "radlab/polish-bi-encoder-mean",
         "model_reranker": "radlab/polish-cross-encoder",
         "embedder_index_type": "HNSW",
-        "chunking": {"max_tokens_in_chunk": 500, "number_of_overlap_tokens": 0}
+        "chunking": {"max_tokens_in_chunk": 400, "number_of_overlap_tokens": 60}
       }'
 ```
 
@@ -125,7 +129,7 @@ returns `max_model_length` of every embedder — the largest chunk its model can
 Upload files (supports ZIP extraction, optional denoising, chunking):
 
 ``` bash
-curl -X POST http://localhost:8271/api/upload_and_index_files/ \
+curl -X POST http://localhost:8271/api/upload_and_index_files \
   -H "Authorization: Token <your_token>" \
   -F "files[]=@/path/to/file.pdf" \
   -F "collection_name=my_docs" \
@@ -135,10 +139,12 @@ curl -X POST http://localhost:8271/api/upload_and_index_files/ \
 
 ### 2. Search with Options (Hybrid Search)
 
-Hybrid search is enabled by default, merging Milvus vector results with PostgreSQL text search via RRF.
+Hybrid search is enabled by default, merging Milvus vector results with PostgreSQL text search via **weighted**
+RRF (`dense_weight` / `lexical_weight`, only their ratio matters).  Whatever the request does not name is filled
+from the search profile of the collection.
 
 ``` bash
-curl -X POST http://localhost:8271/api/search_with_options/ \
+curl -X POST http://localhost:8271/api/search_with_options \
   -H "Authorization: Token <your_token>" \
   -H "Content-Type: application/json" \
   -d '{
@@ -148,15 +154,46 @@ curl -X POST http://localhost:8271/api/search_with_options/ \
           "categories": ["Law"],
           "max_results": 20,
           "rerank_results": true,
-          "hybrid_search": true
+          "hybrid_search": true,
+          "dense_weight": 0.6,
+          "lexical_weight": 0.4
         }
       }'
+```
+
+Several collections in one request — `collection_names` replaces `collection_name`, and
+`options.multi_collection_mode` decides how the hits are merged (`global_limit` caps the total at
+`max_results`, `per_collection` lets every collection return up to `max_results`):
+
+``` bash
+curl -X POST http://localhost:8271/api/search_with_options \
+  -H "Authorization: Token <your_token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+        "collection_names": ["my_docs", "hr_docs"],
+        "query_str": "How many days of leave do I have?",
+        "options": {"max_results": 10, "multi_collection_mode": "global_limit"}
+      }'
+```
+
+Each hit then carries `collection_name`, `collection_display_name` and `original_document_name`, and its
+`document_name` is prefixed with the collection (`[HR docs] regulamin.pdf`).
+
+Save the profile of a collection once instead of repeating the options:
+
+``` bash
+curl -X POST http://localhost:8271/api/set_collection_options \
+  -H "Authorization: Token <your_token>" \
+  -H "Content-Type: application/json" \
+  -d '{"collection_name": "my_docs",
+       "search_options": {"dense_weight": 0.7, "lexical_weight": 0.3, "rrf_k": 40},
+       "generation_options": {"generative_model": "radlab/pLLama-3-8B-DPO-L", "temperature": 0.2}}'
 ```
 
 ### 3. Generate an Answer (RAG)
 
 ``` bash
-curl -X POST http://localhost:8271/api/generative_answer/ \
+curl -X POST http://localhost:8271/api/generative_answer \
   -H "Authorization: Token <your_token>" \
   -H "Content-Type: application/json" \
   -d '{
@@ -184,16 +221,16 @@ itself, `rewrite_query` is exposed for clients which search on their own.
 Start a new chat session:
 
 ``` bash
-curl -X POST http://localhost:8271/api/new_chat/ \
+curl -X POST http://localhost:8271/api/new_chat \
   -H "Authorization: Token <your_token>" \
   -H "Content-Type: application/json" \
-  -d '{"options": {}, "collection_name": "my_docs"}'
+  -d '{"options": {}, "collection_names": ["my_docs", "hr_docs"], "multi_collection_mode": "global_limit"}'
 ```
 
 Add a user message and receive an assistant reply:
 
 ``` bash
-curl -X POST http://localhost:8271/api/add_user_message/ \
+curl -X POST http://localhost:8271/api/add_user_message \
   -H "Authorization: Token <your_token>" \
   -H "Content-Type: application/json" \
   -d '{

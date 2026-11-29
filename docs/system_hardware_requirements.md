@@ -14,7 +14,7 @@ Software requirements are shared across all tiers (minimal, optimal, and recomme
 | **Python** | **3.11+** | Required to run `sse_api`, `sse_models`, `sse_tools`, and `sse_lib`. |
 | **Docker & Docker Compose** | Docker 24+ / Compose v2+ | Recommended for running the full stack (`docker-compose.yml`: API, PostgreSQL, Milvus, etcd, MinIO, Nginx, RabbitMQ, Celery). |
 | **PostgreSQL** | **12+** (Compose: `postgres:latest`) | Relational store for metadata, documents, users, collections, and full-text search (FTS). |
-| **Milvus** | **2.3+** (Compose: `v3.0.3`) | Vector database (requires `etcd` and `MinIO`, or standalone mode with embedded etcd). |
+| **Milvus** | **3.0** (Compose pins `v3.0.3`, `run.sh` runs `v3.0.6`) | Vector database (requires `etcd` and `MinIO`, or standalone mode with embedded etcd). |
 | **Nginx** | 1.24+ | Reverse proxy with TLS termination for production environments. |
 | **RabbitMQ + Celery** | RabbitMQ 3.13+, Celery 5.3+ | Optional (`indexing` profile), required for asynchronous indexing of large datasets (`ENV_USE_CELERY=1`). |
 | **CUDA / NVIDIA Drivers** | **CUDA 11.8 / 12.x** (optional) | Required only for GPU acceleration of embeddings, rerankers, and local LLMs. |

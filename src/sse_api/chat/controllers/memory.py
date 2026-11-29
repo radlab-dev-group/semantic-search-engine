@@ -88,19 +88,40 @@ def scoped_history(history, collection_id, search_options):
     selected = []
     previous_rag = None
     pending = None
+    ids = (
+        list(collection_id)
+        if isinstance(collection_id, (list, tuple, set))
+        else ([collection_id] if collection_id is not None else [])
+    )
     for item in history:
         if item.role == "user":
             state = getattr(item, "state", None)
             rag = getattr(state, "rag_message_state", None)
             query = getattr(rag, "sse_query", None)
-            same_collection = getattr(query, "collection_id", None) == collection_id
-            same_scope = (item.search_options or {}) == (search_options or {})
+            same_collection = getattr(query, "collection_id", None) in ids
+            same_scope = _same_search_scope(item.search_options, search_options)
             pending = (item, rag) if same_collection and same_scope else None
         elif item.role == "assistant" and pending is not None:
             selected.extend([pending[0], item])
             previous_rag = pending[1]
             pending = None
     return selected, previous_rag
+
+
+def _same_search_scope(saved_options, search_options):
+    saved = dict(saved_options or {})
+    current = dict(search_options or {})
+    if saved == current:
+        return True
+    # The stored collection selection is equivalent to the one now active even
+    # when the serialised lists differ in duplicate or ordering.
+    saved_names = list(dict.fromkeys(saved.get("collection_names") or []))
+    current_names = list(dict.fromkeys(current.get("collection_names") or []))
+    if saved_names != current_names or len(saved_names) <= 1:
+        return False
+    saved_rest = {k: v for k, v in saved.items() if k != "collection_names"}
+    current_rest = {k: v for k, v in current.items() if k != "collection_names"}
+    return saved_rest == current_rest
 
 
 def is_history_transformation(text):

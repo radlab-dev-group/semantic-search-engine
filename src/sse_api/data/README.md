@@ -132,6 +132,24 @@ which has none, a chunk clamped to `max_model_length` of the embedder, an overla
 inside the chunk — and `--dry-run` prints the plan without writing it. Metadata only: no text is
 re-split, existing chunks require re-indexing.
 
+### What the embedder sees
+
+Before a chunk is embedded, a small bounded header is prepended —
+`Dokument: <nazwa> | Kategoria: <kategoria> | Ścieżka: <ścieżka> | Sekcja: <nagłówek>`
+(`data/core/context_enrichment.py`) — so the identity of the document and the
+section of the chunk move into every token of the vector.  The enrichment is for
+the embedder only: the raw text is what is stored in Milvus and PostgreSQL, what
+the API displays, and what a re-indexing reads (an enriched text is never
+enriched twice).
+
+The minimum length of an indexed chunk is **40 characters** (`MIN_CHUNK_CHAR_LEN`),
+so definitions, single legal articles or price-list positions reach the index.
+`split_text_respecting_structure()` (`data/controllers/chunking.py`) cuts on
+paragraph, fenced-code and table boundaries, and the token chunking of the pages
+is a **model-service** operation (`POST /v1/chunk`, `data/controllers/token_chunking.py`):
+the pages are cut with the tokenizer of the embedder of the collection, on the
+model host, so an indexing host needs no model stack when the service is on.
+
 ### Typical Ingestion Flow
 
 1. **Create a collection** – POST to `/api/<version>/new_collection/` with embedding model names, index type and,

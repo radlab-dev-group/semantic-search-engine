@@ -65,13 +65,16 @@ from sse_lib.models import (
 )
 from sse_lib.options import (
     DEFAULT_INDEX_TYPE,
+    DEFAULT_MULTI_COLLECTION_MODE,
     INDEX_TYPES,
+    MULTI_COLLECTION_MODES,
     ChatOptions,
     GenerativeOptions,
     IndexingOptions,
     SearchOptions,
     build_options,
     text_document,
+    validate_multi_collection_mode,
 )
 from sse_lib.transport import DEFAULT_TIMEOUT, DEFAULT_TOKEN_TYPE, Transport
 
@@ -79,6 +82,8 @@ __version__ = "0.1.3"
 
 __all__ = [
     "DEFAULT_INDEX_TYPE",
+    "DEFAULT_MULTI_COLLECTION_MODE",
+    "MULTI_COLLECTION_MODES",
     "DEFAULT_TIMEOUT",
     "DEFAULT_TOKEN_TYPE",
     "INDEX_TYPES",
@@ -115,5 +120,6 @@ __all__ = [
     "build_options",
     "endpoints",
     "text_document",
+    "validate_multi_collection_mode",
     "__version__",
 ]
