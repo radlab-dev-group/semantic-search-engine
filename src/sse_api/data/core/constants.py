@@ -145,3 +145,25 @@ PREVIEW_MAX_PAGES = 200
 
 #: Hard ceiling of ``max_pages``; a client may ask for less, not for more.
 PREVIEW_MAX_PAGES_LIMIT = 1000
+
+# ---------------------------------------------------------------------------
+# Collection sharing within an organisation (``api/set_collection_sharing``).
+# ---------------------------------------------------------------------------
+
+SHARING_SCOPE_PRIVATE = "private"
+SHARING_SCOPE_ORGANISATION = "organisation"
+SHARING_SCOPE_USERS = "users"
+SHARING_SCOPE_GROUPS = "groups"
+COLLECTION_SHARING_SCOPES = (
+    SHARING_SCOPE_PRIVATE,
+    SHARING_SCOPE_ORGANISATION,
+    SHARING_SCOPE_USERS,
+)
+
+SHARING_PERMISSION_READ = "read"
+SHARING_PERMISSION_WRITE = "write"
+COLLECTION_SHARING_PERMISSIONS = (
+    SHARING_PERMISSION_READ,
+    SHARING_PERMISSION_WRITE,
+)
+DEFAULT_SHARING_PERMISSION = SHARING_PERMISSION_READ

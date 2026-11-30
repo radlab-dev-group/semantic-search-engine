@@ -7,6 +7,9 @@ DELETE_PROTECTED = "DELETE_PROTECTED"
 CHUNKING_TOO_LONG = "CHUNKING_TOO_LONG"
 CHUNKING_MISMATCH = "CHUNKING_MISMATCH"
 INDEXING_JOB_NOT_FOUND = "INDEXING_JOB_NOT_FOUND"
+COLLECTION_READ_ONLY = "COLLECTION_READ_ONLY"
+NO_SHARED_USERS = "NO_SHARED_USERS"
+SHARED_USER_NOT_FOUND = "SHARED_USER_NOT_FOUND"
 
 ALL_ERRORS_DATA = {
     DOCUMENT_NOT_FOUND: {
@@ -61,6 +64,39 @@ ALL_ERRORS_DATA = {
         MSG: {
             MSG_PL: "Nie znaleziono takiego procesu indeksacji.",
             MSG_EN: "This indexing process was not found.",
+        },
+    },
+    COLLECTION_READ_ONLY: {
+        ECODE: "000008_DATA",
+        MSG: {
+            MSG_PL: (
+                "Kolekcja jest udostępniona w trybie tylko do odczytu; "
+                "dodawanie i indeksowanie dokumentów nie jest dozwolone."
+            ),
+            MSG_EN: (
+                "The collection is shared as read-only; uploading and indexing "
+                "documents is not allowed."
+            ),
+        },
+    },
+    NO_SHARED_USERS: {
+        ECODE: "000009_DATA",
+        MSG: {
+            MSG_PL: (
+                "Wybierz co najmniej jednego użytkownika organizacji, któremu "
+                "chcesz udostępnić kolekcję."
+            ),
+            MSG_EN: (
+                "Select at least one organisation user to share the collection "
+                "with."
+            ),
+        },
+    },
+    SHARED_USER_NOT_FOUND: {
+        ECODE: "000010_DATA",
+        MSG: {
+            MSG_PL: "Nie znaleziono wskazanych użytkowników w bieżącej organizacji.",
+            MSG_EN: "The specified users were not found in the current organisation.",
         },
     },
     UPLOAD_REJECTED: {

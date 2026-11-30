@@ -10,8 +10,10 @@ from sse_api.core.validation import (
 
 from sse_api.data.core.constants import (
     CHUNKING_METADATA_KEY,
+    COLLECTION_SHARING_PERMISSIONS,
     DEFAULT_MAX_TOKENS_IN_CHUNK,
     DEFAULT_NUMBER_OF_OVERLAP_TOKENS,
+    DEFAULT_SHARING_PERMISSION,
     GENERATION_OPTIONS_METADATA_KEY,
     GLOBAL_DEFAULT_GENERATION_OPTIONS,
     GLOBAL_DEFAULT_SEARCH_OPTIONS,
@@ -20,6 +22,11 @@ from sse_api.data.core.constants import (
     MAX_TOKENS_IN_CHUNK_KEY,
     NUMBER_OF_OVERLAP_TOKENS_KEY,
     SEARCH_OPTIONS_METADATA_KEY,
+    SHARING_PERMISSION_WRITE,
+    SHARING_SCOPE_GROUPS,
+    SHARING_SCOPE_ORGANISATION,
+    SHARING_SCOPE_PRIVATE,
+    SHARING_SCOPE_USERS,
     STRICT_CHUNKING_METADATA_KEY,
 )
 
@@ -53,9 +60,77 @@ class CollectionOfDocuments(models.Model):
         OrganisationUser, on_delete=models.PROTECT, null=False
     )
     visible_to_groups = models.ManyToManyField(OrganisationGroup)
+    shared_with_organisation = models.BooleanField(default=False, null=False)
+    visible_to_users = models.ManyToManyField(
+        OrganisationUser,
+        related_name="shared_collections",
+        blank=True,
+    )
+    shared_permission = models.TextField(null=True, default=None)
 
     class Meta:
         unique_together = ("name", "created_by")
+
+    def is_owned_by(self, user: OrganisationUser | None) -> bool:
+        """Whether ``user`` is the creator/owner of this collection."""
+        return user is not None and self.created_by_id == user.pk
+
+    def shared_usernames(self) -> list[str]:
+        """Sorted logins of individual users this collection is shared with."""
+        return sorted(
+            u.auth_user.username
+            for u in self.visible_to_users.all()
+            if u.auth_user_id is not None
+        )
+
+    def shared_group_names(self) -> list[str]:
+        """Sorted names of organisation groups this collection is shared with."""
+        return sorted(g.group_name for g in self.visible_to_groups.all())
+
+    def effective_shared_permission(self) -> str:
+        """
+        Effective permission granted to non-owner users who can see the collection.
+
+        Collections shared via legacy ``visible_to_groups`` without an explicit
+        ``shared_permission`` keep write access for backward compatibility;
+        otherwise ``DEFAULT_SHARING_PERMISSION`` (``read``) is used.
+        """
+        if self.shared_permission in COLLECTION_SHARING_PERMISSIONS:
+            return self.shared_permission
+        if self.shared_group_names():
+            return SHARING_PERMISSION_WRITE
+        return DEFAULT_SHARING_PERMISSION
+
+    def can_user_write(self, user: OrganisationUser | None) -> bool:
+        """
+        Whether ``user`` may upload files and index texts into the collection.
+        """
+        if user is None:
+            return False
+        if self.is_owned_by(user):
+            return True
+        return self.effective_shared_permission() == SHARING_PERMISSION_WRITE
+
+    def sharing_payload(self, for_owner: bool = True) -> dict:
+        """Serialisable summary of how the collection is shared."""
+        usernames = self.shared_usernames()
+        groups = self.shared_group_names()
+        if self.shared_with_organisation:
+            scope = SHARING_SCOPE_ORGANISATION
+        elif usernames:
+            scope = SHARING_SCOPE_USERS
+        elif groups:
+            scope = SHARING_SCOPE_GROUPS
+        else:
+            scope = SHARING_SCOPE_PRIVATE
+        return {
+            "scope": scope,
+            "shared_with_organisation": bool(self.shared_with_organisation),
+            "shared_users": usernames if for_owner else [],
+            "shared_users_count": len(usernames),
+            "shared_groups": groups if for_owner else [],
+            "permission": self.effective_shared_permission(),
+        }
 
     def chunking(self) -> dict:
         """
