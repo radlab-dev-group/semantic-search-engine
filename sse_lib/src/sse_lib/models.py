@@ -35,6 +35,66 @@ def _as_count(value: Any) -> Optional[int]:
 
 
 @dataclass
+class CollectionSharing:
+    """Sharing configuration of a :class:`Collection`."""
+
+    scope: str = "private"
+    shared_with_organisation: bool = False
+    shared_users: List[str] = field(default_factory=list)
+    shared_users_count: int = 0
+    shared_groups: List[str] = field(default_factory=list)
+    permission: str = "read"
+    raw: Dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_api(cls, data: Any) -> "CollectionSharing":
+        payload = _as_dict(data)
+        users = [
+            str(u)
+            for u in _as_list(payload.get("shared_users"))
+            if isinstance(u, str)
+        ]
+        groups = [
+            str(g)
+            for g in _as_list(payload.get("shared_groups"))
+            if isinstance(g, str)
+        ]
+        count = _as_count(payload.get("shared_users_count"))
+        return cls(
+            scope=str(payload.get("scope") or "private"),
+            shared_with_organisation=bool(payload.get("shared_with_organisation")),
+            shared_users=users,
+            shared_users_count=len(users) if count is None else count,
+            shared_groups=groups,
+            permission=str(payload.get("permission") or "read"),
+            raw=payload,
+        )
+
+
+@dataclass
+class OrganisationMember:
+    """An active user of the caller's organisation (``GET organisation_users``)."""
+
+    username: str = ""
+    display_name: str = ""
+    email: str = ""
+    is_self: bool = False
+    raw: Dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_api(cls, data: Any) -> "OrganisationMember":
+        payload = _as_dict(data)
+        username = str(payload.get("username") or "")
+        return cls(
+            username=username,
+            display_name=str(payload.get("display_name") or username),
+            email=str(payload.get("email") or ""),
+            is_self=bool(payload.get("is_self")),
+            raw=payload,
+        )
+
+
+@dataclass
 class Collection:
     """A ``CollectionOfDocuments`` as returned by ``collections``.
 
@@ -55,6 +115,10 @@ class Collection:
     metadata_json: Dict[str, Any] = field(default_factory=dict)
     default_search_options: Dict[str, Any] = field(default_factory=dict)
     default_generation_options: Dict[str, Any] = field(default_factory=dict)
+    owner: str = ""
+    is_owner: Optional[bool] = None
+    can_edit: Optional[bool] = None
+    sharing: CollectionSharing = field(default_factory=CollectionSharing)
     raw: Dict[str, Any] = field(default_factory=dict)
 
     @classmethod
@@ -63,6 +127,8 @@ class Collection:
         payload = _as_dict(data)
         merged = {**payload, **{key: value for key, value in known.items() if value}}
         metadata = merged.get("metadata_json")
+        is_owner = merged.get("is_owner")
+        can_edit = merged.get("can_edit")
         return cls(
             id=merged.get("id"),
             name=merged.get("name", ""),
@@ -76,6 +142,10 @@ class Collection:
             default_generation_options=_as_dict(
                 merged.get("default_generation_options")
             ),
+            owner=str(merged.get("owner") or ""),
+            is_owner=bool(is_owner) if isinstance(is_owner, bool) else None,
+            can_edit=bool(can_edit) if isinstance(can_edit, bool) else None,
+            sharing=CollectionSharing.from_api(merged.get("sharing")),
             raw=payload,
         )
 

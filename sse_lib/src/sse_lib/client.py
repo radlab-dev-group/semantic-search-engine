@@ -36,10 +36,12 @@ from sse_lib.models import (
     ChatHistory,
     ChatReply,
     Collection,
+    CollectionSharing,
     DocumentPreview,
     DocumentRef,
     IndexingResult,
     IndexingStatus,
+    OrganisationMember,
     SearchHistory,
     SearchHistoryAnswer,
     SearchResponse,
@@ -441,6 +443,56 @@ class SSEClient:
 
         self.post(endpoints.SET_COLLECTION_OPTIONS, payload)
         return self.get_collection(_name(collection))
+
+    def list_organisation_users(
+        self, *, include_self: bool = True
+    ) -> List[OrganisationMember]:
+        """Active users of the caller's organisation (``GET organisation_users``)."""
+        body = self.get(endpoints.ORGANISATION_USERS)
+        raw_users = body.get("users") if isinstance(body, dict) else []
+        members = [OrganisationMember.from_api(entry) for entry in raw_users or []]
+        if not include_self:
+            members = [m for m in members if not m.is_self]
+        return members
+
+    def set_collection_sharing(
+        self,
+        collection: CollectionLike,
+        scope: str,
+        *,
+        permission: Optional[str] = None,
+        usernames: Optional[Sequence[str]] = None,
+    ) -> CollectionSharing:
+        """Configure collection sharing (``POST set_collection_sharing``).
+
+        ``scope`` is ``"private"``, ``"organisation"`` or ``"users"``;
+        ``permission`` is ``"read"`` or ``"write"``.
+        """
+        cleaned_scope = _require_text(scope, "scope")
+        if cleaned_scope not in ("private", "organisation", "users"):
+            raise SSEValueError(
+                f"scope must be private, organisation or users (got {scope!r})"
+            )
+        payload: Dict[str, Any] = {
+            "collection_name": _name(collection),
+            "scope": cleaned_scope,
+        }
+        if permission is not None:
+            cleaned_perm = _require_text(permission, "permission")
+            if cleaned_perm not in ("read", "write"):
+                raise SSEValueError(
+                    f"permission must be read or write (got {permission!r})"
+                )
+            payload["permission"] = cleaned_perm
+        if usernames is not None:
+            if isinstance(usernames, (str, bytes)):
+                raise SSEValueError("usernames must be a sequence of usernames")
+            payload["usernames[]"] = [
+                _require_text(u, "username") for u in usernames
+            ]
+        body = self.post(endpoints.SET_COLLECTION_SHARING, payload)
+        sharing_raw = body.get("sharing") if isinstance(body, dict) else None
+        return CollectionSharing.from_api(sharing_raw)
 
     def list_collections(self) -> List[Collection]:
         """Collections visible to the authenticated user (``GET collections``)."""
