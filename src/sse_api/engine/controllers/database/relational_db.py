@@ -3,7 +3,7 @@ import json
 import tqdm
 
 from typing import List, Dict, Any
-from django.db.models import Count, Q, QuerySet
+from django.db.models import Case, Count, IntegerField, Q, QuerySet, Value, When
 from django.apps import apps
 from django.db import transaction
 
@@ -72,6 +72,14 @@ class RelationalDBController:
         if check_in_organisation:
             groups = user.user_groups.filter(organisation=user.organisation)
             visibility |= Q(visible_to_groups__in=groups)
+            visibility |= Q(
+                shared_with_organisation=True,
+                created_by__organisation=user.organisation,
+            )
+            visibility |= Q(
+                visible_to_users=user,
+                created_by__organisation=user.organisation,
+            )
         return CollectionOfDocuments.objects.filter(visibility).distinct()
 
     @staticmethod
@@ -82,15 +90,22 @@ class RelationalDBController:
         if len(semantic_collections):
             filter_opts["name__in"] = semantic_collections
 
-        db_collections = CollectionOfDocuments.objects.filter(**filter_opts)
+        db_collections = (
+            CollectionOfDocuments.objects.filter(**filter_opts)
+            .select_related("created_by__auth_user")
+            .prefetch_related("visible_to_users__auth_user", "visible_to_groups")
+        )
         return db_collections
 
     @staticmethod
     def get_user_organisation_collections(
         user: OrganisationUser, semantic_collections: List[Any]
     ):
-        return RelationalDBController.get_visible_collections(user).filter(
-            name__in=semantic_collections
+        return (
+            RelationalDBController.get_visible_collections(user)
+            .filter(name__in=semantic_collections)
+            .select_related("created_by__auth_user")
+            .prefetch_related("visible_to_users__auth_user", "visible_to_groups")
         )
 
     @staticmethod
@@ -136,6 +151,7 @@ class RelationalDBController:
         number_of_process: int = 1,
         indexing_job=None,
         file_metadata=None,
+        collection: CollectionOfDocuments | None = None,
     ) -> (UploadedDocuments, list):
         """
         Adds previously uploaded files to database.
@@ -155,19 +171,28 @@ class RelationalDBController:
         :param indexing_job: IndexingJob the new documents belong to; when given,
             every new document starts in status ``pending`` (default is None)
         :param file_metadata: Validated per-file category and metadata options
+        :param collection: Resolved target CollectionOfDocuments (for shared uploads)
         :return: UploadedDocuments
         """
-        collection = self.get_add_collection(
-            collection_name=collection_name,
-            created_by=organisation_user,
-            collection_display_name="",
-            collection_description="",
-            model_embedder="",
-            model_reranker="",
-            embedder_index_type="",
-            embedder_index_params="",
-            embedder_search_params="",
-        )
+        if collection is None and indexing_job is not None:
+            collection = getattr(indexing_job, "collection", None)
+        if collection is None:
+            collection = self.get_collection(
+                created_by=organisation_user,
+                collection_name=collection_name,
+            )
+        if collection is None:
+            collection = self.get_add_collection(
+                collection_name=collection_name,
+                created_by=organisation_user,
+                collection_display_name="",
+                collection_description="",
+                model_embedder="",
+                model_reranker="",
+                embedder_index_type="",
+                embedder_index_params="",
+                embedder_search_params="",
+            )
 
         # Token chunking of the pages is the model service's work (the tokens
         # of the embedder of the collection); without a service the reader
@@ -496,6 +521,14 @@ class RelationalDBController:
                 created_by, check_in_organisation=check_in_organisation
             )
             .filter(name=collection_name)
+            .annotate(
+                _owner_priority=Case(
+                    When(created_by=created_by, then=Value(0)),
+                    default=Value(1),
+                    output_field=IntegerField(),
+                )
+            )
+            .order_by("_owner_priority", "pk")
             .first()
         )
 
