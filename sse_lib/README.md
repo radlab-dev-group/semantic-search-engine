@@ -112,6 +112,23 @@ are accepted. Missing/unknown/ambiguous names, duplicate aliases or JSON keys,
 invalid shapes and non-finite numbers are rejected. ZIP archives may be included
 in the batch, but neither archives nor their members may have metadata entries.
 
+The same mapping may be sent as a separate UTF-8 JSON file via
+`file_metadata_file` (a path, file object, `bytes`, or a
+`(name, content[, content_type])` tuple). The filename must end in `.json`;
+bytes and unnamed file objects are sent as `metadata.json`.
+
+```python
+# metadata.json contains: {"guide.md": {"category": "doc", "options": {}}}
+result = client.upload_files(
+    "my_docs",
+    [("guide.md", b"# Guide", "text/markdown")],
+    file_metadata_file="metadata.json",
+)
+```
+
+The two forms are mutually exclusive. The engine validates the entire batch
+before storing any documents, and does not index the metadata file.
+
 `category` is stored in `Document.category`; `options` is merged into
 `Document.metadata_json`, with supplied values winning over reader values.
 It is not stored under an extra `options` wrapper. Nested JSON values are

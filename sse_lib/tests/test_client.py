@@ -437,6 +437,93 @@ class IndexingTest(unittest.TestCase):
         self.assertNotIn("file_metadata", options)
         self.assertTrue(result.is_indexed)
 
+    def test_worker_upload_bytes_with_file_metadata_file(self):
+        client = build_client([ok({"dir_hash": "h", "is_indexed": True})])
+        name = "doc:20261022:abc123.txt"
+        metadata = {name: {"category": "doc", "options": {"scope": "project"}}}
+        payload = json.dumps(metadata).encode("utf-8")
+        result = client.upload_files(
+            "docs",
+            [(name, b"Document text", "text/plain")],
+            file_metadata_file=("metadata.json", payload),
+            **INDEXING,
+        )
+        call = client.fake_session.calls[0]
+        self.assertNotIn("file_metadata", call.data)
+        self.assertEqual(
+            call.files,
+            [
+                ("files[]", (name, b"Document text", "text/plain")),
+                (
+                    "file_metadata_file",
+                    ("metadata.json", payload, "application/json"),
+                ),
+            ],
+        )
+        self.assertTrue(result.is_indexed)
+
+    def test_metadata_file_accepts_bytes_file_object_and_path(self):
+        client = build_client([ok({}), ok({}), ok({})])
+        payload = b'{"a.txt":{"category":"doc","options":{}}}'
+        files = [("a.txt", b"text", "text/plain")]
+        with io.BytesIO(payload) as stream, tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "metadata.json")
+            with open(path, "wb") as handle:
+                handle.write(payload)
+            for argument in (payload, stream, path):
+                client.upload_files(
+                    "docs", files, file_metadata_file=argument, **INDEXING
+                )
+            parts = [call.files[1] for call in client.fake_session.calls]
+            self.assertEqual(
+                parts[0],
+                (
+                    "file_metadata_file",
+                    ("metadata.json", payload, "application/json"),
+                ),
+            )
+            self.assertEqual(
+                parts[1],
+                (
+                    "file_metadata_file",
+                    ("metadata.json", stream, "application/json"),
+                ),
+            )
+            self.assertFalse(stream.closed)
+            self.assertEqual(parts[2][0], "file_metadata_file")
+            self.assertEqual(parts[2][1][0], "metadata.json")
+            self.assertTrue(parts[2][1][1].closed)
+
+    def test_metadata_file_rejects_invalid_inputs_before_transport(self):
+        for metadata_file in (
+            {"a.txt": {"category": "doc", "options": {}}},
+            ("metadata.txt", b"{}"),
+            ("metadata.json", {"a.txt": {}}),
+            ("metadata.json", None),
+        ):
+            with self.subTest(metadata_file=metadata_file):
+                client = build_client([])
+                with self.assertRaises(SSEValueError):
+                    client.upload_files(
+                        "docs",
+                        [("a.txt", b"text", "text/plain")],
+                        file_metadata_file=metadata_file,
+                        **INDEXING,
+                    )
+                self.assertEqual(client.fake_session.calls, [])
+
+    def test_inline_and_file_metadata_are_mutually_exclusive(self):
+        client = build_client([])
+        with self.assertRaises(SSEValueError):
+            client.upload_files(
+                "docs",
+                [("a.txt", b"text", "text/plain")],
+                file_metadata={"a.txt": {"category": "doc", "options": {}}},
+                file_metadata_file=b"{}",
+                **INDEXING,
+            )
+        self.assertEqual(client.fake_session.calls, [])
+
     def test_upload_rejects_non_json_metadata_before_transport(self):
         for metadata in (
             [],
