@@ -77,6 +77,8 @@ DEFAULT_LANGUAGE = "pl"
 UPLOAD_FILE_FIELD = "files[]"
 #: Where the server expects the input texts of ``add_and_index_texts``.
 TEXTS_FIELD = "texts[]"
+#: Where the server expects the uploaded per-file metadata JSON file.
+FILE_METADATA_FILE_FIELD = "file_metadata_file"
 
 FileLike = Union[str, os.PathLike, Tuple[str, Any], Tuple[str, Any, str], Any]
 CollectionLike = Union[str, Collection, Mapping[str, Any]]
@@ -627,6 +629,7 @@ class SSEClient:
         *,
         indexing_options: Optional[OptionsLike] = None,
         file_metadata: Optional[Mapping[str, Mapping[str, Any]]] = None,
+        file_metadata_file: Optional[FileLike] = None,
         **indexing_kwargs: Any,
     ) -> UploadResult:
         """Upload and index files (``POST upload_and_index_files``).
@@ -639,6 +642,12 @@ class SSEClient:
         ``file_metadata`` maps each ordinary file name to ``category`` (string)
         and ``options`` (document metadata object). ZIP contents are not mapped.
         Omit it to keep the legacy reader metadata and directory categories.
+
+        ``file_metadata_file`` carries the same mapping as a UTF-8 JSON file:
+        a path, file object, ``bytes`` or ``(name, content[, content_type])``
+        tuple. The name must end with ``.json``; bytes and unnamed file objects
+        are sent as ``metadata.json``. This argument is mutually exclusive
+        with ``file_metadata``. The engine validates the file without indexing it.
         """
         options = self._build_options(
             IndexingOptions,
@@ -654,6 +663,10 @@ class SSEClient:
             "indexing_options": options.to_json(),
             "lang": self.language,
         }
+        if file_metadata is not None and file_metadata_file is not None:
+            raise SSEValueError(
+                "file_metadata and file_metadata_file are mutually exclusive"
+            )
         if file_metadata is not None:
             if not isinstance(file_metadata, Mapping):
                 raise SSEValueError("file_metadata must be a mapping")
@@ -667,6 +680,13 @@ class SSEClient:
                 ) from exc
         prepared, opened = _prepare_files(files)
         try:
+            if file_metadata_file is not None:
+                prepared.append(
+                    (
+                        FILE_METADATA_FILE_FIELD,
+                        _prepare_metadata_file(file_metadata_file, opened),
+                    )
+                )
             body = self.request(
                 "POST",
                 endpoints.UPLOAD_AND_INDEX_FILES,
@@ -1555,6 +1575,37 @@ def _unpack_file(item: FileLike, opened: List[Any]) -> Tuple[str, Any, str]:
     if not hasattr(item, "read"):
         raise SSEValueError(f"{item!r} is not a path, file object or a tuple")
     return name, item, _guess_content_type(name)
+
+
+def _prepare_metadata_file(
+    item: FileLike, opened: List[Any]
+) -> Tuple[str, Any, str]:
+    """Turn the ``file_metadata_file`` argument into a multipart tuple."""
+    if isinstance(item, Mapping):
+        raise SSEValueError(
+            "Use file_metadata, not file_metadata_file, for a mapping"
+        )
+    if isinstance(item, (bytes, bytearray)):
+        return "metadata.json", bytes(item), "application/json"
+    if callable(getattr(item, "read", None)):
+        name = getattr(item, "name", None)
+        if not isinstance(name, str) or not name:
+            return "metadata.json", item, "application/json"
+
+    name, content, content_type = _unpack_file(item, opened)
+    if not name.lower().endswith(".json"):
+        raise SSEValueError("file_metadata_file must be a .json file")
+    if isinstance(content, str):
+        content = content.encode("utf-8")
+    elif isinstance(content, bytearray):
+        content = bytes(content)
+    if not isinstance(content, bytes) and not callable(
+        getattr(content, "read", None)
+    ):
+        raise SSEValueError(
+            "file_metadata_file content must be JSON text, bytes or a file"
+        )
+    return name, content, content_type
 
 
 def _guess_content_type(name: str) -> str:

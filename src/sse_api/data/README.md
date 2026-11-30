@@ -167,6 +167,15 @@ encoded as a string: `{"name.txt": {"category": "doc", "options": {"source_file"
 It is independent of `indexing_options`; send complete files and let SSE chunk
 them using the collection/request chunking configuration.
 
+The same object may instead be uploaded as a file in the multipart
+`file_metadata_file` field (a single `*.json` file encoded as UTF-8, with or
+without BOM; default limit: 10 MiB). For example, send `guide.txt` in `files[]`
+and `metadata.json` with `{"guide.txt":{"category":"doc","options":{}}}` in
+`file_metadata_file`. Only the parsed mapping is kept; the JSON file is never
+stored as a document, counted, or indexed. The two metadata fields are mutually
+exclusive. A text part named `file_metadata_file` or more than one metadata file
+is rejected.
+
 If present, the mapping must cover all ordinary files exactly once. Names match
 exactly first, then by unique basename (including path-qualified metadata keys).
 Missing, unknown or ambiguous targets, duplicate JSON keys/aliases, invalid entry
@@ -181,7 +190,7 @@ inline and Celery processing. Before document hashing and insertion, explicit
 are preserved). A reader which drops or duplicates a mapped file fails preparation
 instead of silently losing metadata. No model schema change/migration is needed.
 
-Omitting the field keeps legacy behavior. ZIP archives and their members cannot
+Omitting both fields keeps legacy behavior. ZIP archives and their members cannot
 be metadata targets; mixed batches may supply metadata only for ordinary files.
 Metadata is matched to the stored relative path, never to the basename of a ZIP
 member. Ordinary filenames such as `doc:20261022:digest.txt` are supported;
@@ -198,7 +207,7 @@ collisions and file/directory collisions are rejected; existing files are never
 overwritten. A rejected request removes its entire unique staging directory,
 creates no upload record and never starts relational or semantic indexing.
 
-Configure these Django settings in `main/settings.py` (defaults apply when absent):
+Configure these Django settings in `src/sse_api/config/settings.py` (defaults apply when absent):
 
 | Setting | Default | Scope |
 |---|---:|---|
@@ -206,6 +215,7 @@ Configure these Django settings in `main/settings.py` (defaults apply when absen
 | `UPLOAD_MAX_UNCOMPRESSED_BYTES` | `104857600` | Total plain/extracted bytes across the request |
 | `UPLOAD_MAX_COMPRESSION_RATIO` | `100` | Per ZIP member: uncompressed/compressed bytes |
 | `UPLOAD_MAX_INPUT_BYTES` | `104857600` | Total incoming ZIP and plain file bytes |
+| `FILE_METADATA_MAX_BYTES` | `10485760` | Size of the uploaded `file_metadata_file` JSON file |
 
 Use positive finite limits. ZIP declared sizes/counts/ratios are checked before
 extraction, and actual bytes, ratios and file counts are checked during copying.

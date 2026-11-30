@@ -1,3 +1,4 @@
+from django.conf import settings
 from rest_framework.views import APIView
 
 from sse_api.engine.controllers.database.milvus import INDEX_QUERY_PARAMS
@@ -39,7 +40,11 @@ from sse_api.data.serializers import (
 )
 from sse_api.data import indexing_queue
 from sse_api.data.core import indexing_progress
-from sse_api.data.core.file_metadata import FileMetadataError, resolve_file_metadata
+from sse_api.data.core.file_metadata import (
+    DEFAULT_FILE_METADATA_MAX_BYTES,
+    FileMetadataError,
+    extract_file_metadata,
+)
 from sse_api.data.controllers.upload import UploadDocumentsController, UploadRejected
 from sse_api.data import indexing_pipeline
 from sse_api.data.controllers.deletion import (
@@ -325,10 +330,18 @@ class UploadAndIndexFilesToCollection(APIView):
             return error_response(INVALID_PARAMS, language)
 
         try:
-            file_metadata = resolve_file_metadata(
-                request.data.get("file_metadata"), [file.name for file in files]
+            # Validate the metadata before creating a job or storing any documents.
+            file_metadata = extract_file_metadata(
+                request.POST,
+                request.FILES,
+                [file.name for file in files],
+                max_bytes=getattr(
+                    settings,
+                    "FILE_METADATA_MAX_BYTES",
+                    DEFAULT_FILE_METADATA_MAX_BYTES,
+                ),
             )
-        except (TypeError, ValueError):
+        except (OSError, TypeError, ValueError, RecursionError):
             return error_response(UPLOAD_REJECTED, language)
 
         collection = RelationalDBController.get_collection(

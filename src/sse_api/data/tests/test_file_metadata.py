@@ -1,12 +1,18 @@
 import copy
+import io
 import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from sse_api.data.core.file_metadata import (
+    FILE_METADATA_FILE_FIELD,
     apply_file_metadata,
+    extract_file_metadata,
+    read_metadata_file_text,
     resolve_file_metadata,
+    resolve_file_metadata_file,
 )
 
 
@@ -158,3 +164,107 @@ class FileMetadataTests(unittest.TestCase):
             )
             self.assertEqual(result[0][0]["category"], "")
             self.assertTrue(result[0][1])
+
+
+def _metadata_upload(content, name="metadata.json"):
+    if isinstance(content, str):
+        content = content.encode("utf-8")
+    stream = io.BytesIO(content)
+    stream.name = name
+    stream.size = len(content)
+    return stream
+
+
+class FileMetadataFileTests(unittest.TestCase):
+    def setUp(self):
+        self.name = "doc:20261022:abc.txt"
+        self.entry = {"category": "doc", "options": {"scope": "project"}}
+        self.metadata = {self.name: self.entry}
+
+    def test_file_round_trip_and_bom(self):
+        payload = json.dumps({"directory/" + self.name: self.entry})
+        for raw in (payload, "\ufeff" + payload):
+            with self.subTest(bom=raw.startswith("\ufeff")):
+                self.assertEqual(
+                    resolve_file_metadata_file(
+                        _metadata_upload(raw), [self.name, "archive.ZIP"]
+                    ),
+                    self.metadata,
+                )
+        self.assertEqual(
+            resolve_file_metadata_file(_metadata_upload("{}"), ["archive.zip"]), {}
+        )
+
+    def test_file_validated_against_uploaded_names(self):
+        for raw, names in (
+            ("{}", [self.name]),
+            (json.dumps({"missing.txt": self.entry}), [self.name]),
+            (json.dumps(self.metadata), [self.name, "other.txt"]),
+            (json.dumps({"archive.zip": self.entry}), ["archive.zip"]),
+        ):
+            with self.subTest(raw=raw, names=names), self.assertRaises(ValueError):
+                resolve_file_metadata_file(_metadata_upload(raw), names)
+
+    def test_file_rejects_wrong_extension_empty_and_oversize(self):
+        for upload in (
+            _metadata_upload("{}", name="metadata.txt"),
+            _metadata_upload("{}", name="metadata"),
+            _metadata_upload("", name="metadata.json"),
+            _metadata_upload("   ", name="metadata.json"),
+            _metadata_upload(b"\xff\xfe{}", name="metadata.json"),
+        ):
+            with self.subTest(upload=upload.name), self.assertRaises(ValueError):
+                resolve_file_metadata_file(upload, [self.name])
+        with self.assertRaises(ValueError):
+            resolve_file_metadata_file(
+                _metadata_upload(json.dumps(self.metadata)),
+                [self.name],
+                max_bytes=8,
+            )
+        # A declared size above the limit is rejected without reading.
+        oversized = _metadata_upload("{}")
+        oversized.size = 10**9
+        with self.assertRaises(ValueError):
+            read_metadata_file_text(oversized, max_bytes=8)
+        self.assertEqual(oversized.tell(), 0)
+
+        # Also enforce the limit on bytes read, not just on the reported size.
+        misreported = _metadata_upload(b" " * 32)
+        misreported.size = 0
+        with self.assertRaises(ValueError):
+            read_metadata_file_text(misreported, max_bytes=8)
+        self.assertEqual(misreported.tell(), 9)
+
+    def test_extract_prefers_file_and_rejects_both_forms(self):
+        files = SimpleNamespace(
+            getlist=lambda field: (
+                [_metadata_upload(json.dumps(self.metadata))]
+                if field == FILE_METADATA_FILE_FIELD
+                else []
+            )
+        )
+        self.assertEqual(
+            extract_file_metadata({}, files, [self.name]), self.metadata
+        )
+        with self.assertRaises(ValueError):
+            extract_file_metadata(
+                {"file_metadata": json.dumps(self.metadata)}, files, [self.name]
+            )
+        empty = SimpleNamespace(getlist=lambda field: [])
+        self.assertIsNone(extract_file_metadata({}, empty, [self.name]))
+        self.assertEqual(
+            extract_file_metadata(
+                {"file_metadata": json.dumps(self.metadata)}, empty, [self.name]
+            ),
+            self.metadata,
+        )
+
+    def test_extract_rejects_multiple_metadata_files(self):
+        files = SimpleNamespace(
+            getlist=lambda field: [
+                _metadata_upload("{}"),
+                _metadata_upload("{}"),
+            ]
+        )
+        with self.assertRaises(ValueError):
+            extract_file_metadata({}, files, [self.name])
