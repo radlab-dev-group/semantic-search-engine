@@ -12,6 +12,8 @@
 #   ./run.sh setup           # venv + pip install + git dependencies (step 2)
 #   ./run.sh infra           # start PostgreSQL + Milvus + RabbitMQ in Docker (steps 3-4)
 #   ./run.sh init            # migrate + semantic + add_user + add_query_templates (step 6)
+#   ./run.sh makemigrations  # generate Django database migrations (passes extra args to manage.py)
+#   ./run.sh migrate         # apply Django database migrations (starts PG unless --no-infra)
 #   ./run.sh cosine          # migrate the indexes of existing collections to COSINE (defaults to --all)
 #   ./run.sh start|up        # run the API server (gunicorn, src/sse_api/run-rest-api-gunicorn.sh)
 #                            # in the foreground → http://0.0.0.0:8271/api/ (step 7)
@@ -42,6 +44,8 @@
 # Examples:
 #   ./run.sh all --no-infra                # PG+Milvus are already running, the rest is automated
 #   ./run.sh all --skip-server             # setup only, no foreground start
+#   ./run.sh makemigrations                # generate new Django migrations (e.g. ./run.sh makemigrations data)
+#   ./run.sh migrate                       # apply pending Django migrations to PostgreSQL
 #   ./run.sh cosine --dry-run              # preview of the COSINE migration (all collections)
 #   ./run.sh cosine --collection my_coll   # only one collection
 #   ./run.sh config                        # create .env + configs/*.json from the templates
@@ -130,6 +134,7 @@ ASSUME_YES=0
 DRY_RUN=0
 COSINE_COLLECTIONS=()
 COSINE_INDEX="IVF_FLAT"
+MANAGE_ARGS=()
 
 while (( $# > 0 )); do
   case "$1" in
@@ -142,9 +147,20 @@ while (( $# > 0 )); do
     --collection)  shift; [[ $# -gt 0 ]] || { err "--collection requires a collection name"; exit 1; }; COSINE_COLLECTIONS+=("$1") ;;
     --index)       shift; [[ $# -gt 0 ]] || { err "--index requires a value (HNSW|IVF_FLAT)"; exit 1; }; COSINE_INDEX="$1" ;;
     -h|--help|help) CMD="help" ;;
-    all|setup|infra|init|cosine|config|start|up|down|clean|status|models) CMD="$1" ;;
+    all|setup|infra|init|makemigrations|migrate|cosine|config|start|up|down|clean|status|models) CMD="$1" ;;
     worker) CMD="$1" ;;
-    *) warn "Unknown option: $1 (showing help)"; CMD="help" ;;
+    --)
+      shift
+      while (( $# > 0 )); do MANAGE_ARGS+=("$1"); shift; done
+      break
+      ;;
+    *)
+      if [[ "$CMD" == "makemigrations" || "$CMD" == "migrate" ]]; then
+        MANAGE_ARGS+=("$1")
+      else
+        warn "Unknown option: $1 (showing help)"; CMD="help"
+      fi
+      ;;
   esac
   shift
 done
@@ -372,7 +388,6 @@ wait_port() {
   local port="$1" name="$2" tries="${3:-30}"
   for _ in $(seq 1 "$tries"); do
     if (exec 3<>"/dev/tcp/127.0.0.1/${port}") 2>/dev/null; then
-      exec 3>&- 3<&- 2>/dev/null || true
       log "$name is listening on port $port"
       return 0
     fi
@@ -527,6 +542,25 @@ ensure_config() {
   fi
 }
 
+ensure_postgres() {
+  if [[ "$NO_INFRA" == "1" ]]; then
+    return 0
+  fi
+  local db_host="${ENV_DB_HOST:-127.0.0.1}"
+  local p_pg="${POSTGRES_HOST_PORT:-${ENV_DB_PORT:-5471}}"
+  if [[ "$db_host" != "127.0.0.1" && "$db_host" != "localhost" ]]; then
+    return 0
+  fi
+  if (exec 3<>"/dev/tcp/127.0.0.1/${p_pg}") 2>/dev/null; then
+    return 0
+  fi
+  have docker || need docker
+  ensure_volumes
+  log "PostgreSQL: bash scripts/admin/postgres.sh"
+  ( cd "$ROOT_DIR" && bash scripts/admin/postgres.sh )
+  wait_port "$p_pg" "PostgreSQL" 30
+}
+
 ensure_infra() {
   if [[ "$NO_INFRA" == "1" ]]; then
     return 0
@@ -537,15 +571,12 @@ ensure_infra() {
   local pg_ready=0 milvus_ready=0 rabbit_ready=0
 
   if (exec 3<>"/dev/tcp/127.0.0.1/${p_pg}") 2>/dev/null; then
-    exec 3>&- 2>/dev/null || true
     pg_ready=1
   fi
   if (exec 3<>"/dev/tcp/127.0.0.1/${p_milvus}") 2>/dev/null; then
-    exec 3>&- 2>/dev/null || true
     milvus_ready=1
   fi
   if (exec 3<>"/dev/tcp/127.0.0.1/${p_rabbit}") 2>/dev/null; then
-    exec 3>&- 2>/dev/null || true
     rabbit_ready=1
   fi
 
@@ -587,6 +618,29 @@ init() {
   ( cd "$API_DIR" && SSE_CONFIG_DIR="$CONFIG_DIR" "$py" src/sse_tools/admin/prepare_semantic_db.py )
   ( cd "$API_DIR" && SSE_CONFIG_DIR="$CONFIG_DIR" "$py" src/sse_tools/admin/add_org_group_user.py -u configs/user-group-organisation.json )
   ( cd "$API_DIR" && SSE_CONFIG_DIR="$CONFIG_DIR" "$py" src/sse_tools/admin/add_query_template_to_org.py )
+}
+
+makemigrations() {
+  step "Django makemigrations"
+  [[ -d "$API_DIR/src/sse_api" ]] || { err "Missing src/sse_api/"; exit 1; }
+  ensure_config
+  [[ "$NO_VENV" == "1" ]] || activate_venv
+  local py; py="$(pick_python)"
+  local args=("${MANAGE_ARGS[@]}")
+  if (( DRY_RUN )); then args+=(--dry-run); fi
+  ( cd "$API_DIR" && SSE_CONFIG_DIR="$CONFIG_DIR" "$py" -m sse_api.manage makemigrations "${args[@]}" )
+}
+
+migrate() {
+  step "Django migrate"
+  [[ -d "$API_DIR/src/sse_api" ]] || { err "Missing src/sse_api/"; exit 1; }
+  ensure_config
+  ensure_postgres
+  [[ "$NO_VENV" == "1" ]] || activate_venv
+  local py; py="$(pick_python)"
+  local args=("${MANAGE_ARGS[@]}")
+  if (( DRY_RUN )); then args+=(--plan); fi
+  ( cd "$API_DIR" && SSE_CONFIG_DIR="$CONFIG_DIR" "$py" -m sse_api.manage migrate "${args[@]}" )
 }
 
 cosine() {
@@ -640,7 +694,7 @@ start() {
 
   log "Test login: default_admin / password  (POST /api/login)"
   warn "In a production environment change the password of default_admin immediately."
-  ( cd "$API_DIR" && SSE_CONFIG_DIR="$CONFIG_DIR" ./src/sse_api/run-rest-api-gunicorn.sh )
+  ( cd "$API_DIR" && SSE_CONFIG_DIR="$CONFIG_DIR" bash ./src/sse_api/run-rest-api-gunicorn.sh )
 }
 
 worker() {
@@ -748,7 +802,6 @@ status() {
   local p
   for p in 5471 19530 19121 5672 8271; do
     if (exec 3<>"/dev/tcp/127.0.0.1/${p}") 2>/dev/null; then
-      exec 3>&- 2>/dev/null || true
       log "  :$p OPEN"
     else
       log "  :$p closed"
@@ -778,6 +831,8 @@ case "$CMD" in
   setup)  setup ;;
   infra)  infra ;;
   init)   init ;;
+  makemigrations) makemigrations ;;
+  migrate) migrate ;;
   cosine) cosine ;;
   config) config ;;
   start|up) start ;;

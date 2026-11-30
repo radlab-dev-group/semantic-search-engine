@@ -49,6 +49,8 @@ DELETE_DOCUMENTS = "delete_documents"
 DELETE_COLLECTION = "delete_collection"
 SET_DOCUMENTS_USE_IN_SEARCH = "set_documents_use_in_search"
 SET_COLLECTION_OPTIONS = "set_collection_options"
+ORGANISATION_USERS = "organisation_users"
+SET_COLLECTION_SHARING = "set_collection_sharing"
 UPDATE_KNOWLEDGE_QUALITY = "update_knowledge_quality"
 
 
@@ -102,6 +104,8 @@ ALL_ENDPOINTS = frozenset(
         DELETE_COLLECTION,
         SET_DOCUMENTS_USE_IN_SEARCH,
         SET_COLLECTION_OPTIONS,
+        ORGANISATION_USERS,
+        SET_COLLECTION_SHARING,
         UPDATE_KNOWLEDGE_QUALITY,
         SEARCH_WITH_OPTIONS,
         SEARCH_HISTORY,

@@ -239,7 +239,10 @@ def search_options(value):
             value["templates"] = identifier(templates)
     if "keywords_match" in value:
         value["keywords_match"] = keyword_match_mode(value["keywords_match"])
-    if "multi_collection_mode" in value and value["multi_collection_mode"] is not None:
+    if (
+        "multi_collection_mode" in value
+        and value["multi_collection_mode"] is not None
+    ):
         value["multi_collection_mode"] = multi_collection_mode(
             value["multi_collection_mode"]
         )
@@ -554,6 +557,53 @@ def text_list(value):
     if not isinstance(value, (list, tuple)) or not value:
         raise ValueError("Expected list of texts")
     return [required_text(item) for item in value]
+
+
+SHARING_SCOPES = ("private", "organisation", "users")
+SHARING_PERMISSIONS = ("read", "write")
+
+
+def sharing_scope(value):
+    if not isinstance(value, str) or value.strip() not in SHARING_SCOPES:
+        raise ValueError("Expected private, organisation or users")
+    return value.strip()
+
+
+def sharing_permission(value):
+    if value is None:
+        return None
+    if not isinstance(value, str) or value.strip() not in SHARING_PERMISSIONS:
+        raise ValueError("Expected read or write")
+    return value.strip()
+
+
+def optional_usernames(value):
+    """Validate optional list of usernames (JSON array, list, or single string)."""
+    if value is None or value == "":
+        return []
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            return []
+        if stripped.startswith("["):
+            parsed = json.loads(stripped)
+            if not isinstance(parsed, list):
+                raise ValueError("Expected list of usernames")
+            value = parsed
+        else:
+            value = [stripped]
+    elif isinstance(value, (list, tuple)):
+        value = list(value)
+    else:
+        raise ValueError("Expected list of usernames")
+    cleaned = []
+    for item in value:
+        if not isinstance(item, str):
+            raise ValueError("Expected string username")
+        username = item.strip()
+        if username and username not in cleaned:
+            cleaned.append(username)
+    return cleaned
 
 
 def texts(value):
