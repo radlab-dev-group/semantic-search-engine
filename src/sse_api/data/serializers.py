@@ -34,6 +34,10 @@ class CollectionOfDocumentsSerializer(serializers.ModelSerializer):
     active_document_count = serializers.SerializerMethodField()
     default_search_options = serializers.SerializerMethodField()
     default_generation_options = serializers.SerializerMethodField()
+    owner = serializers.SerializerMethodField()
+    is_owner = serializers.SerializerMethodField()
+    can_edit = serializers.SerializerMethodField()
+    sharing = serializers.SerializerMethodField()
 
     class Meta:
         model = CollectionOfDocuments
@@ -50,7 +54,31 @@ class CollectionOfDocumentsSerializer(serializers.ModelSerializer):
             "active_document_count",
             "default_search_options",
             "default_generation_options",
+            "owner",
+            "is_owner",
+            "can_edit",
+            "sharing",
         ]
+
+    def get_owner(self, collection: CollectionOfDocuments) -> str:
+        return collection.created_by.auth_user.username
+
+    def get_is_owner(self, collection: CollectionOfDocuments) -> bool | None:
+        user = self.context.get("organisation_user")
+        if user is None:
+            return None
+        return collection.is_owned_by(user)
+
+    def get_can_edit(self, collection: CollectionOfDocuments) -> bool | None:
+        user = self.context.get("organisation_user")
+        if user is None:
+            return None
+        return collection.can_user_write(user)
+
+    def get_sharing(self, collection: CollectionOfDocuments) -> dict:
+        user = self.context.get("organisation_user")
+        for_owner = bool(user is not None and collection.is_owned_by(user))
+        return collection.sharing_payload(for_owner=for_owner)
 
     def get_document_count(self, collection: CollectionOfDocuments) -> int:
         return self._count(collection, "document_count", Q())

@@ -8,6 +8,7 @@ from sse_api.core.validation import (
     request_params,
     required_text,
     optional_text,
+    optional_usernames,
     identifier,
     identifiers,
     text_list,
@@ -16,6 +17,8 @@ from sse_api.core.validation import (
     collection_generation_options,
     collection_search_options,
     indexing_options,
+    sharing_permission,
+    sharing_scope,
     texts,
 )
 from sse_api.core.errors import error_response
@@ -25,6 +28,7 @@ from sse_api.core.errors_list import INVALID_PARAMS
 from sse_api.system.core.errors import GROUP_NAME_NOT_EXIST
 from sse_api.system.core.decorators import get_organisation_user
 from sse_api.system.controllers import SystemController
+from sse_api.system.models import OrganisationUser
 
 from sse_api.data.serializers import (
     CollectionOfDocumentsSerializer,
@@ -48,20 +52,27 @@ from sse_api.core.constants import UPLOAD_DIR
 from sse_api.data.core.errors import (
     UPLOAD_REJECTED,
     CHUNK_NOT_FOUND,
+    COLLECTION_READ_ONLY,
     DOCUMENT_NOT_FOUND,
     DELETE_PROTECTED,
     CHUNKING_TOO_LONG,
     CHUNKING_MISMATCH,
     INDEXING_JOB_NOT_FOUND,
+    NO_SHARED_USERS,
+    SHARED_USER_NOT_FOUND,
 )
 from sse_api.data.core.constants import (
     DEFAULT_MAX_TOKENS_IN_CHUNK,
     DEFAULT_NUMBER_OF_OVERLAP_TOKENS,
+    DEFAULT_SHARING_PERMISSION,
     INDEXING_JOB_FILES,
     INDEXING_JOB_TEXTS,
     MAX_STATUS_DOCUMENTS,
     MILVUS_CONFIG_PATH,
     PREVIEW_MAX_PAGES,
+    SHARING_SCOPE_ORGANISATION,
+    SHARING_SCOPE_PRIVATE,
+    SHARING_SCOPE_USERS,
 )
 from sse_api.data.controllers.chunking import (
     ChunkingMismatch,
@@ -254,7 +265,11 @@ class ListCollections(APIView):
             collections_lists=[collections, org_collections],
         )
 
-        s_col = CollectionOfDocumentsSerializer(collections, many=True)
+        s_col = CollectionOfDocumentsSerializer(
+            collections,
+            many=True,
+            context={"organisation_user": organisation_user},
+        )
         return response_with_status(
             status=True,
             language=language,
@@ -326,6 +341,8 @@ class UploadAndIndexFilesToCollection(APIView):
                 error_name=COLLECTION_NOT_FOUND,
                 response_body=None,
             )
+        if not collection.can_user_write(organisation_user):
+            return error_response(COLLECTION_READ_ONLY, language)
 
         indexing_options, error = resolve_request_chunking(
             collection=collection,
@@ -425,6 +442,8 @@ class AddAndIndexTextsFromEP(APIView):
                 error_name=COLLECTION_NOT_FOUND,
                 response_body=None,
             )
+        if not collection.can_user_write(organisation_user):
+            return error_response(COLLECTION_READ_ONLY, language)
 
         indexing_options, error = resolve_request_chunking(
             collection=collection,
@@ -1083,6 +1102,156 @@ class SetDocumentsUseInSearch(APIView):
             language=language,
             error_name=None,
             response_body=result.as_dict(),
+        )
+
+
+class ListOrganisationUsers(APIView):
+    """
+    List active users belonging to the caller's organisation so a collection
+    owner can select individual colleagues when sharing a collection.
+    """
+
+    @get_organisation_user
+    @get_default_language
+    def get(self, language, organisation_user, request):
+        members = (
+            OrganisationUser.objects.filter(
+                organisation=organisation_user.organisation,
+                auth_user__is_active=True,
+            )
+            .select_related("auth_user")
+            .order_by("auth_user__username")
+        )
+        users_payload = []
+        for member in members:
+            auth_user = member.auth_user
+            full_name = f"{auth_user.first_name} {auth_user.last_name}".strip()
+            users_payload.append(
+                {
+                    "username": auth_user.username,
+                    "display_name": full_name or auth_user.username,
+                    "email": auth_user.email or "",
+                    "is_self": member.pk == organisation_user.pk,
+                }
+            )
+        return response_with_status(
+            status=True,
+            language=language,
+            error_name=None,
+            response_body={
+                "organisation": organisation_user.organisation.name,
+                "current_user": organisation_user.auth_user.username,
+                "users": users_payload,
+            },
+        )
+
+
+class SetCollectionSharing(APIView):
+    """
+    Configure sharing of a collection owned by the caller with either the
+    whole organisation, selected organisation users, or nobody (private),
+    together with the non-owner permission level (``read`` vs ``write``).
+    """
+
+    required_params = ["collection_name", "scope"]
+    optional_params = ["permission", "usernames[]", "usernames"]
+    input_validators = {
+        "collection_name": required_text,
+        "scope": sharing_scope,
+        "permission": sharing_permission,
+        "usernames[]": optional_usernames,
+        "usernames": optional_usernames,
+    }
+
+    @required_params_exists(
+        required_params=required_params, optional_params=optional_params
+    )
+    @get_organisation_user
+    @get_default_language
+    def post(self, language, organisation_user, request, *args, **kwargs):
+        from django.db import transaction
+
+        params = request_params(request)
+        collection = get_owned_collection(
+            collection_name=params.get("collection_name"),
+            organisation_user=organisation_user,
+        )
+        if collection is None:
+            return response_with_status(
+                status=False, language=language, error_name=COLLECTION_NOT_FOUND
+            )
+
+        scope = params["scope"]
+        requested_permission = params.get("permission")
+        effective_permission = (
+            requested_permission
+            or collection.shared_permission
+            or DEFAULT_SHARING_PERMISSION
+        )
+
+        raw_usernames = []
+        for key in ("usernames[]", "usernames"):
+            for username in params.get(key) or []:
+                if username not in raw_usernames:
+                    raw_usernames.append(username)
+        owner_username = organisation_user.auth_user.username
+        target_usernames = [u for u in raw_usernames if u != owner_username]
+
+        target_users = []
+        if scope == SHARING_SCOPE_USERS:
+            if not target_usernames:
+                return error_response(NO_SHARED_USERS, language)
+            matched = list(
+                OrganisationUser.objects.filter(
+                    organisation=organisation_user.organisation,
+                    auth_user__is_active=True,
+                    auth_user__username__in=target_usernames,
+                ).select_related("auth_user")
+            )
+            matched_names = {u.auth_user.username for u in matched}
+            if len(matched_names) != len(set(target_usernames)):
+                return error_response(SHARED_USER_NOT_FOUND, language)
+            target_users = matched
+
+        with transaction.atomic():
+            if scope == SHARING_SCOPE_PRIVATE:
+                collection.shared_with_organisation = False
+                collection.shared_permission = DEFAULT_SHARING_PERMISSION
+                collection.save(
+                    update_fields=["shared_with_organisation", "shared_permission"]
+                )
+                collection.visible_to_users.clear()
+                collection.visible_to_groups.clear()
+            elif scope == SHARING_SCOPE_ORGANISATION:
+                collection.shared_with_organisation = True
+                collection.shared_permission = effective_permission
+                collection.save(
+                    update_fields=["shared_with_organisation", "shared_permission"]
+                )
+                collection.visible_to_users.clear()
+            else:
+                collection.shared_with_organisation = False
+                collection.shared_permission = effective_permission
+                collection.save(
+                    update_fields=["shared_with_organisation", "shared_permission"]
+                )
+                collection.visible_to_users.set(target_users)
+
+        collection = (
+            CollectionOfDocuments.objects.prefetch_related(
+                "visible_to_users__auth_user", "visible_to_groups"
+            )
+            .select_related("created_by__auth_user")
+            .get(pk=collection.pk)
+        )
+        return response_with_status(
+            status=True,
+            language=language,
+            error_name=None,
+            response_body={
+                "collection_name": collection.name,
+                "sharing": collection.sharing_payload(for_owner=True),
+            },
         )
 
 
