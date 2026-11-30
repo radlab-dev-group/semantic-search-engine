@@ -66,7 +66,7 @@ def error_response(
     if error_name is None:
         return Response({"status": False})
 
-    if not len(ERRORS_MAP):
+    if not len(ERRORS_MAP) or error_name not in ERRORS_MAP:
         build_errors_map()
 
     edict = {
