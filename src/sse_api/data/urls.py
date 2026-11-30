@@ -13,7 +13,9 @@ from sse_api.data.api import (
     DeleteTextsFromCollection,
     DeleteDocumentsFromCollection,
     DeleteCollection,
+    ListOrganisationUsers,
     SetCollectionOptions,
+    SetCollectionSharing,
     SetDocumentsUseInSearch,
     IndexingStatus,
     UpdateKnowledgeQuality,
@@ -90,6 +92,16 @@ urlpatterns = [
         prepare_api_url("set_collection_options"),
         SetCollectionOptions.as_view(),
         name="set_collection_options",
+    ),
+    path(
+        prepare_api_url("organisation_users"),
+        ListOrganisationUsers.as_view(),
+        name="organisation_users",
+    ),
+    path(
+        prepare_api_url("set_collection_sharing"),
+        SetCollectionSharing.as_view(),
+        name="set_collection_sharing",
     ),
     path(
         prepare_api_url("question_templates"),
