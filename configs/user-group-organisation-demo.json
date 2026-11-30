@@ -1,0 +1,27 @@
+{
+  "organisation": {
+    "name": "Demo",
+    "description": "Demo organisation"
+  },
+  "group": {
+    "name": "all",
+    "description": "All users group"
+  },
+  "users": [
+    {
+      "name": "demo",
+      "email": "demo_user@example.com",
+      "password": "demo"
+    },
+    {
+      "name": "demo2",
+      "email": "demo_user2@example.com",
+      "password": "demo2"
+    },
+    {
+      "name": "demo3",
+      "email": "demo_user3@example.com",
+      "password": "demo3"
+    }
+  ]
+}

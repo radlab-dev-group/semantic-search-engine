@@ -1,0 +1,17 @@
+{
+  "organisation": {
+    "name": "ING",
+    "description": "ING organisation"
+  },
+  "group": {
+    "name": "all",
+    "description": "All users group"
+  },
+  "users": [
+    {
+      "name": "ing_demo",
+      "email": "default_user@ing.com",
+      "password": "ing_demo"
+    }
+  ]
+}
