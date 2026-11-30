@@ -1,7 +1,24 @@
-"""Per-file upload metadata, independent of chunking and of the task transport."""
+"""Per-file upload metadata, independent of chunking and of the task transport.
+
+Metadata may be supplied inline as the multipart ``file_metadata`` JSON
+string or as an uploaded JSON file in the ``file_metadata_file`` field.
+Both forms carry the same object — ``{filename: {"category": str,
+"options": {...}}}`` — and are validated against the uploaded ``files[]``
+names by :func:`resolve_file_metadata` (full coverage of every non-ZIP
+file, exact names first, then unique basenames). The two forms are
+mutually exclusive.
+"""
 
 import json
 from pathlib import Path
+
+#: Multipart field carrying the metadata as an uploaded JSON file.
+FILE_METADATA_FILE_FIELD = "file_metadata_file"
+#: Multipart field carrying the metadata inline as a JSON string.
+FILE_METADATA_FIELD = "file_metadata"
+#: Default size limit of the metadata file (10 MiB); overridable with the
+#: ``FILE_METADATA_MAX_BYTES`` Django setting.
+DEFAULT_FILE_METADATA_MAX_BYTES = 10 * 1024 * 1024
 
 
 class FileMetadataError(ValueError):
@@ -74,6 +91,53 @@ def resolve_file_metadata(value, filenames):
     if set(resolved) != ordinary_files:
         raise ValueError("Missing file_metadata for an uploaded file")
     return resolved
+
+
+def read_metadata_file_text(
+    uploaded_file, *, max_bytes=DEFAULT_FILE_METADATA_MAX_BYTES
+):
+    """Read a parsed multipart file as bounded UTF-8 text (with optional BOM)."""
+    if type(max_bytes) is not int or max_bytes <= 0:
+        raise ValueError("Invalid file_metadata_file size limit")
+    if not uploaded_file.name.lower().endswith(".json"):
+        raise ValueError("file_metadata_file must be a .json file")
+    size = getattr(uploaded_file, "size", None)
+    if size is not None and size > max_bytes:
+        raise ValueError("file_metadata_file too large")
+    raw = uploaded_file.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+        raise ValueError("file_metadata_file too large")
+    return raw.decode("utf-8-sig")
+
+
+def resolve_file_metadata_file(
+    uploaded_file, filenames, *, max_bytes=DEFAULT_FILE_METADATA_MAX_BYTES
+):
+    """Validate an uploaded JSON file with exactly the same rules as inline JSON."""
+    text = read_metadata_file_text(uploaded_file, max_bytes=max_bytes)
+    return resolve_file_metadata(text, filenames)
+
+
+def extract_file_metadata(
+    form_data, request_files, filenames, *, max_bytes=DEFAULT_FILE_METADATA_MAX_BYTES
+):
+    """Resolve either metadata field, or return None for a plain upload."""
+    # Reject form parts of the wrong kind instead of dropping them as absent.
+    if FILE_METADATA_FILE_FIELD in form_data or request_files.getlist(
+        FILE_METADATA_FIELD
+    ):
+        raise ValueError("Invalid multipart file metadata fields")
+
+    uploads = request_files.getlist(FILE_METADATA_FILE_FIELD)
+    if len(uploads) > 1:
+        raise ValueError("Only one file_metadata_file is allowed")
+    if uploads:
+        if FILE_METADATA_FIELD in form_data:
+            raise ValueError(
+                "file_metadata and file_metadata_file are mutually exclusive"
+            )
+        return resolve_file_metadata_file(uploads[0], filenames, max_bytes=max_bytes)
+    return resolve_file_metadata(form_data.get(FILE_METADATA_FIELD), filenames)
 
 
 def apply_file_metadata(documents, file_metadata, upload_dir):
