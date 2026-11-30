@@ -102,8 +102,14 @@ ALL_ERRORS_DATA = {
     UPLOAD_REJECTED: {
         ECODE: "000001_DATA",
         MSG: {
-            MSG_PL: "Odrzucono pliki: niepoprawne archiwum, ścieżki lub przekroczone limity.",
-            MSG_EN: "Upload rejected: invalid archive, unsafe paths or exceeded limits.",
+            MSG_PL: (
+                "Odrzucono pliki: niepoprawne metadane lub archiwum, "
+                "niedozwolone ścieżki albo przekroczone limity."
+            ),
+            MSG_EN: (
+                "Upload rejected: invalid metadata or archive, "
+                "unsafe paths or exceeded limits."
+            ),
         },
     },
 }
