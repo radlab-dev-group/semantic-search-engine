@@ -276,6 +276,7 @@ class UploadDocumentsController:
                 ],
                 check_text_language=indexing_options["check_text_lang"],
                 number_of_process=self.db_indexing_process_count,
+                collection=collection,
             )
         )
 
