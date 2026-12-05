@@ -79,6 +79,7 @@ from sse_api.data.core.constants import (
     SHARING_SCOPE_PRIVATE,
     SHARING_SCOPE_USERS,
 )
+from sse_api.data.core.naming import clean_collection_name
 from sse_api.data.controllers.chunking import (
     ChunkingMismatch,
     ChunkingTooLong,
@@ -171,7 +172,11 @@ class NewCollection(APIView):
             "QUERY_PARAMS"
         ]
 
-        collection_name = params.get("collection_name").replace(" ", "_")
+        # The name is the name of the Milvus collection as well, so whatever
+        # was typed has to become an identifier the vector database accepts
+        collection_name = clean_collection_name(params.get("collection_name"))
+        if not collection_name:
+            return error_response(INVALID_PARAMS, language)
 
         org_group = None
         group_name = params.get("group_name") or ""
@@ -236,6 +241,9 @@ class NewCollection(APIView):
             error_name=None,
             response_body={
                 "collection_id": collection.pk,
+                # The name the collection was created under: the typed one may
+                # have been cleaned on the way (spaces, accents, punctuation)
+                "collection_name": collection.name,
                 "chunking": collection.chunking_with_defaults(),
                 "strict_chunking": collection.strict_chunking,
             },

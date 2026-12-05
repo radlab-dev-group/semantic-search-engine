@@ -339,9 +339,10 @@ class SSEClient:
 
         ``embedder`` and ``reranker`` must be names served by the backend, see
         :meth:`list_embedders` / :meth:`list_rerankers`; ``index_type`` is one
-        of :data:`sse_lib.options.INDEX_TYPES`.  Spaces in ``name`` are
-        replaced by underscores by the server, so the returned collection may
-        carry a slightly different name.
+        of :data:`sse_lib.options.INDEX_TYPES`.  The server turns ``name`` into
+        an identifier Milvus accepts (lowercase letters, digits and
+        underscores, at most 255 characters), so the returned collection may
+        carry a cleaned name; ``Collection.name`` is the one that was stored.
 
         ``chunking`` declares once how the texts of the collection are split,
         ``{"max_tokens_in_chunk": 500, "number_of_overlap_tokens": 64}`` (a
@@ -383,10 +384,14 @@ class SSEClient:
             metadata["chunking"] = created["chunking"]
         if created.get("strict_chunking") is not None:
             metadata["strict_chunking"] = bool(created["strict_chunking"])
+        # The server cleans the name into an identifier Milvus accepts (spaces,
+        # accents, punctuation) and answers with the name it stored; the
+        # replace() is the fallback of an engine which reports no name yet.
+        stored_name = str(created.get("collection_name") or "").strip()
         return Collection.from_api(
             None,
             id=created.get("collection_id"),
-            name=name.replace(" ", "_"),
+            name=stored_name or name.replace(" ", "_"),
             display_name=payload["collection_display_name"],
             description=payload["collection_description"],
             metadata_json=metadata,

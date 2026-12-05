@@ -160,6 +160,23 @@ class CollectionsTest(unittest.TestCase):
         # The server replaces spaces with underscores.
         self.assertEqual(collection.name, "my_docs")
 
+    def test_create_collection_reports_the_name_the_server_stored(self):
+        client = build_client(
+            [ok({"collection_id": 8, "collection_name": "moje_dokumenty_v2"})]
+        )
+        collection = client.create_collection(
+            "Moje dokumenty (v2)!",
+            description="Test collection",
+            embedder="e",
+            reranker="r",
+        )
+        # sent as typed, answered with the cleaned name
+        self.assertEqual(
+            client.fake_session.calls[0].json["collection_name"],
+            "Moje dokumenty (v2)!",
+        )
+        self.assertEqual(collection.name, "moje_dokumenty_v2")
+
     def test_create_collection_with_group(self):
         client = build_client([ok({"collection_id": 1})])
         client.create_collection(

@@ -54,7 +54,7 @@ data/
 
 | Endpoint                                   | Description                                                                                                        |
 |--------------------------------------------|--------------------------------------------------------------------------------------------------------------------|
-| **new_collection**                         | Create a new `CollectionOfDocuments` with embedding & reranker settings, optional `chunking` (`max_tokens_in_chunk`, `number_of_overlap_tokens`) and `strict_chunking`; optionally link to an organisation group. |
+| **new_collection**                         | Create a new `CollectionOfDocuments` with embedding & reranker settings, optional `chunking` (`max_tokens_in_chunk`, `number_of_overlap_tokens`) and `strict_chunking`; optionally link to an organisation group. The name is cleaned into a Milvus identifier (see below) and answered back as `collection_name`. |
 | **collections**                            | List all collections accessible to the authenticated user (personal + organisation‑wide).                          |
 | **upload_and_index_files**                 | Accept multipart file upload, store files, run relational indexing, and optionally trigger Milvus indexing.        |
 | **add_and_index_texts**                    | Accept raw JSON‑encoded texts (already split into pages) and index them directly.                                  |
@@ -131,6 +131,32 @@ which are longer than declared (`--collection NAME`, `--limit`, `--json` shape t
 which has none, a chunk clamped to `max_model_length` of the embedder, an overlap brought back
 inside the chunk — and `--dry-run` prints the plan without writing it. Metadata only: no text is
 re-split, existing chunks require re-indexing.
+
+### The name of a collection
+
+`CollectionOfDocuments.name` names the collection in Milvus as well:
+`SemanticDBController` hands it to the vector database unchanged, and a Milvus
+collection name is an identifier — ASCII letters, digits and underscores,
+opening with a letter or an underscore, at most 255 characters. A name typed by
+a person (`"Moje dokumenty z 2024 (v2)!"`) used to be stored with nothing but
+its spaces replaced, so PostgreSQL kept a name the vector database refused.
+
+`data/core/naming.py` (`clean_collection_name`, `is_clean_collection_name`)
+turns whatever was typed into such an identifier: it folds the letters without
+a decomposition of their own (`ą` → `a`, `ł` → `l`, `ß` → `ss`), strips the
+accents `NFKD` undoes, lowercases the rest, replaces every run of characters
+the identifier does not know with a single underscore, drops the underscores at
+both ends, prefixes an underscore to a name which would open with a digit and
+caps the result at `MILVUS_COLLECTION_NAME_MAX_LENGTH`.
+
+`new_collection` cleans the name before either database sees it, answers with
+the `collection_name` it stored and refuses a name which cleans to nothing with
+`INVALID_PARAMS`. A UI which prefixes the name with the login of the user
+(Milvus names are unique across the whole engine, while a collection belongs to
+one creator) applies the same rule to its own prefix. Renaming an existing
+collection is deliberately not offered — it would mean recreating every vector
+— so `display_name` and `description` stay the human-readable half of a
+collection.
 
 ### What the embedder sees
 
