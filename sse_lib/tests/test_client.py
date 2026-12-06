@@ -68,6 +68,31 @@ class ClientConfigurationTest(unittest.TestCase):
             "http://localhost:8271/api/v1/collections",
         )
 
+    def test_endpoint_paths_rename_single_endpoints(self):
+        client = SSEClient(
+            "http://localhost:8271",
+            token="t",
+            endpoint_paths={"chats": "v2/conversations"},
+        )
+        self.assertEqual(
+            client.transport.url_for("chats"),
+            "http://localhost:8271/api/v2/conversations",
+        )
+        self.assertEqual(
+            client.transport.url_for("documents"),
+            "http://localhost:8271/api/documents",
+        )
+
+    def test_a_call_goes_to_the_path_the_configuration_names(self):
+        client = build_client(
+            [ok({"history": []})], endpoint_paths={"chats": "v2/conversations"}
+        )
+        client.list_chats()
+        self.assertEqual(
+            client.fake_session.calls[0].url,
+            "http://sse.test:8271/api/v2/conversations",
+        )
+
 
 class AuthenticationTest(unittest.TestCase):
     def test_login_stores_the_returned_token(self):
@@ -113,8 +138,7 @@ class AuthenticationTest(unittest.TestCase):
         )
         self.assertEqual(client.login_with_code("code", "state"), "access")
         self.assertEqual(client.fake_session.calls[0].json["code"], "code")
-        client._refresh_token = "refresh"
-        self.assertEqual(client._refresh_token, "refresh")
+        self.assertEqual(client.refresh_token, "refresh")
 
     def test_refresh_uses_the_stored_refresh_token(self):
         client = build_client(
@@ -126,6 +150,9 @@ class AuthenticationTest(unittest.TestCase):
         )
         client.login_with_code("code", "state")
         self.assertEqual(client.refresh_access_token(), "access2")
+        # the identity provider rotates the refresh token, so the caller which
+        # keeps the session reads the new one from the client
+        self.assertEqual(client.refresh_token, "refresh2")
         self.assertEqual(
             client.fake_session.calls[1].json, {"refresh_token": "refresh"}
         )

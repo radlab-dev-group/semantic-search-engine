@@ -71,6 +71,11 @@ Python 3.9+, `requests` as the only runtime dependency.
 | Keycloak / OAuth (backend started with `ENV_USE_KC_AUTH=1`) | `client.login_url()` → redirect the user → `client.login_with_code(code, state)`; later `client.refresh_access_token()` and `client.logout()` |
 | Custom scheme | `SSEClient(host, token="...", token_type="Bearer")` |
 
+An application which keeps the session of a user stores `client.token` and
+`client.refresh_token` and hands the refresh token back to
+`refresh_access_token()`; the identity provider rotates it, so the new one is
+read from `client.refresh_token` after every refresh.
+
 ## Configuration
 
 | Constructor argument | Environment variable | Default | Meaning |
@@ -82,8 +87,25 @@ Python 3.9+, `requests` as the only runtime dependency.
 | `timeout` | `SSE_API_TIMEOUT` | `60.0` | Per-request timeout in seconds |
 | `verify`, `session`, `headers`, `max_retries` | – | `True`, new session, `{}`, `2` | TLS verification, shared `requests.Session`, extra headers, GET retries |
 | `default_search_options`, `default_indexing_options` | – | – | Client-wide option defaults merged into every search / indexing call |
+| `endpoint_paths` | – | `{}` | Endpoint name → the path a deployment serves it under; a name the table does not carry keeps its default under `api_prefix` |
 
 `SSEClient` is a context manager; leaving the block closes the HTTP session.
+
+### Renaming an endpoint
+
+`endpoint_paths` maps an endpoint name onto the path a deployment serves it
+under, which is how an application that reads the paths of its API from a
+configuration file keeps the names of `sse_lib.endpoints`:
+
+```python
+client = SSEClient(host, endpoint_paths={"chats": "v2/conversations"})
+client.list_chats()  # GET <host>/api/v2/conversations
+```
+
+A name the table does not carry - or carries with an empty path - keeps its
+default name under `api_prefix`, and an absolute URL is used as it is.  The
+same table is the `endpoints=` argument of `Transport`, for a caller which
+builds the transport itself.
 
 ### Per-file upload metadata
 

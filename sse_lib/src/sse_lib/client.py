@@ -108,15 +108,20 @@ class SSEClient:
     With ``username``/``password`` the client logs in on the first call and
     keeps the returned token; pass ``token`` to reuse one across processes.
 
+    ``endpoint_paths`` maps an endpoint name onto the path a deployment serves
+    it under (``{"chats": "v2/conversations"}``); a caller which reads the
+    paths of its API from a configuration file passes the whole table, and a
+    name the table does not carry keeps its default name.
+
     ``percentage_rank_mass`` is part of the example on purpose: the server
     requires it in ``query_options``, and a ``GenerativeOptions`` that leaves
     it out is serialised without the key and rejected.
 
     When a preconfigured ``transport`` is passed, ``api_prefix``, ``timeout``,
-    ``verify``, ``session``, ``headers`` and ``max_retries`` are ignored — the
-    transport already carries them, and the client does not reach inside an
-    object it was handed.  ``token`` is the exception: it is applied to the
-    given transport.
+    ``verify``, ``session``, ``headers``, ``max_retries`` and
+    ``endpoint_paths`` are ignored — the transport already carries them, and
+    the client does not reach inside an object it was handed.  ``token`` is
+    the exception: it is applied to the given transport.
     """
 
     def __init__(
@@ -136,6 +141,7 @@ class SSEClient:
         max_retries: int = 2,
         default_search_options: Optional[OptionsLike] = None,
         default_indexing_options: Optional[OptionsLike] = None,
+        endpoint_paths: Optional[Mapping[str, str]] = None,
         transport: Optional[Transport] = None,
     ) -> None:
         host = _first_set(api_host, os.environ.get(ENV_API_HOST))
@@ -166,6 +172,7 @@ class SSEClient:
             session=session,
             headers=headers,
             max_retries=max_retries,
+            endpoints=endpoint_paths,
         )
         resolved_token = _first_set(token, os.environ.get(ENV_API_TOKEN))
         if resolved_token:
@@ -185,6 +192,17 @@ class SSEClient:
     def token(self) -> Optional[str]:
         """Token used in the ``Authorization`` header, if any."""
         return self.transport.token
+
+    @property
+    def refresh_token(self) -> Optional[str]:
+        """Refresh token of an SSO login, when the answer carried one.
+
+        A caller which keeps the session of a user stores it next to the token
+        and hands it back to :meth:`refresh_access_token`; the identity
+        provider rotates it, so the answer of a refresh is where the new one
+        of the caller is read from.
+        """
+        return self._refresh_token
 
     def set_token(
         self, token: Optional[str], token_type: Optional[str] = None

@@ -91,6 +91,7 @@ class Transport:
         user_agent: str = DEFAULT_USER_AGENT,
         max_retries: int = 2,
         retry_backoff: float = 0.5,
+        endpoints: Optional[Mapping[str, str]] = None,
     ) -> None:
         if timeout is None or float(timeout) <= 0:
             raise SSEConfigError("timeout has to be a positive number of seconds")
@@ -99,6 +100,15 @@ class Transport:
         self.verify = verify
         self.max_retries = max(0, int(max_retries))
         self.retry_backoff = float(retry_backoff)
+        #: Path of an endpoint which the deployment does not serve under the
+        #: default name (``{"chats": "v2/conversations"}``).  A client of a
+        #: REST API which lets an administrator rename its endpoints reads
+        #: them from a configuration file and hands the whole table here.
+        self.endpoints = {
+            str(name).strip("/"): str(path).strip().strip("/")
+            for name, path in (endpoints or {}).items()
+            if str(path or "").strip()
+        }
         self._token: Optional[str] = None
         self._token_type = DEFAULT_TOKEN_TYPE
         self._owns_session = session is None
@@ -125,10 +135,17 @@ class Transport:
         self._token_type = token_type or DEFAULT_TOKEN_TYPE
 
     def url_for(self, endpoint: str) -> str:
-        """Absolute URL of an endpoint name (or of a path with a leading ``/``)."""
+        """Absolute URL of an endpoint name (or of a path with a leading ``/``).
+
+        A name the ``endpoints`` of the constructor carries is served from
+        there, under the prefix of the client; an endpoint which is not in the
+        table keeps its default name, and an absolute URL is used as it is.
+        """
         if endpoint.startswith("http://") or endpoint.startswith("https://"):
             return endpoint
-        path = endpoint.strip().strip("/")
+        path = self.endpoints.get(str(endpoint or "").strip("/"))
+        if not path:
+            path = endpoint.strip().strip("/")
         if not path:
             return f"{self.base_url}/"
         return f"{self.base_url}/{path}"

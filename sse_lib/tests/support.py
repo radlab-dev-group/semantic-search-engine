@@ -97,11 +97,14 @@ def build_client(
     responses=None,
     handler=None,
     token: Optional[str] = "test-token",
+    endpoint_paths: Optional[Dict[str, str]] = None,
     **client_kwargs,
 ) -> SSEClient:
     """``SSEClient`` wired to a :class:`FakeSession` (no sockets involved)."""
     session = FakeSession(responses=responses, handler=handler)
-    transport = Transport(HOST, session=session, retry_backoff=0.0)
+    transport = Transport(
+        HOST, session=session, retry_backoff=0.0, endpoints=endpoint_paths
+    )
     client = SSEClient(HOST, transport=transport, token=token, **client_kwargs)
     client.fake_session = session
     return client
