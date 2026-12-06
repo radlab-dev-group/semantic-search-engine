@@ -577,6 +577,31 @@ def sharing_permission(value):
     return value.strip()
 
 
+def collection_text(max_length: int):
+    """
+    Validator of one editable text of a collection (``POST update_collection``).
+
+    The value is stripped and has to fit ``max_length`` characters.  The
+    validator is a factory because a display name and a description have
+    different ceilings:
+
+        input_validators = {
+            "collection_display_name": collection_text(200),
+            "collection_description": collection_text(4000),
+        }
+    """
+
+    def validate(value):
+        if not isinstance(value, str):
+            raise ValueError("Expected text")
+        text = value.strip()
+        if len(text) > max_length:
+            raise ValueError(f"Expected at most {max_length} characters")
+        return text
+
+    return validate
+
+
 def optional_usernames(value):
     """Validate optional list of usernames (JSON array, list, or single string)."""
     if value is None or value == "":

@@ -14,6 +14,7 @@ from sse_api.core.validation import (
     identifiers,
     text_list,
     boolean,
+    collection_text,
     chunking,
     collection_generation_options,
     collection_search_options,
@@ -72,6 +73,8 @@ from sse_api.data.core.constants import (
     DEFAULT_SHARING_PERMISSION,
     INDEXING_JOB_FILES,
     INDEXING_JOB_TEXTS,
+    MAX_COLLECTION_DESCRIPTION_LENGTH,
+    MAX_COLLECTION_DISPLAY_NAME_LENGTH,
     MAX_STATUS_DOCUMENTS,
     MILVUS_CONFIG_PATH,
     PREVIEW_MAX_PAGES,
@@ -246,6 +249,71 @@ class NewCollection(APIView):
                 "collection_name": collection.name,
                 "chunking": collection.chunking_with_defaults(),
                 "strict_chunking": collection.strict_chunking,
+            },
+        )
+
+
+class UpdateCollection(APIView):
+    """
+    Change what a person reads on a collection: its display name and its
+    description.
+
+    The technical ``collection_name`` is not among them - it names the
+    collection in Milvus as well (``data/core/naming.py``), so renaming it
+    would mean recreating every vector - and only the owner may edit it, the
+    same as ``set_collection_options`` and ``set_collection_sharing``.  At
+    least one of the two texts has to be given; an empty description clears
+    it, while a display name may not be empty (a collection without one is
+    shown under its technical name).
+    """
+
+    required_params = ["collection_name"]
+    optional_params = ["collection_display_name", "collection_description"]
+    input_validators = {
+        "collection_name": required_text,
+        "collection_display_name": collection_text(
+            MAX_COLLECTION_DISPLAY_NAME_LENGTH
+        ),
+        "collection_description": collection_text(MAX_COLLECTION_DESCRIPTION_LENGTH),
+    }
+
+    @required_params_exists(
+        required_params=required_params, optional_params=optional_params
+    )
+    @get_organisation_user
+    @get_default_language
+    def post(self, language, organisation_user, request, *args, **kwargs):
+        params = request_params(request)
+        collection = get_owned_collection(
+            collection_name=params.get("collection_name"),
+            organisation_user=organisation_user,
+        )
+        if collection is None:
+            return response_with_status(
+                status=False, language=language, error_name=COLLECTION_NOT_FOUND
+            )
+
+        display_name = params.get("collection_display_name")
+        description = params.get("collection_description")
+        if display_name is None and description is None:
+            return error_response(INVALID_PARAMS, language)
+
+        if display_name is not None:
+            if not display_name:
+                return error_response(INVALID_PARAMS, language)
+            collection.display_name = display_name
+        if description is not None:
+            collection.description = description
+        collection.save(update_fields=["display_name", "description"])
+
+        return response_with_status(
+            status=True,
+            language=language,
+            error_name=None,
+            response_body={
+                "collection_name": collection.name,
+                "display_name": collection.display_name,
+                "description": collection.description or "",
             },
         )
 

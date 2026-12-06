@@ -451,6 +451,41 @@ class SSEClient:
         self.post(endpoints.SET_COLLECTION_OPTIONS, payload)
         return self.get_collection(_name(collection))
 
+    def update_collection(
+        self,
+        collection: CollectionLike,
+        *,
+        display_name: Optional[str] = None,
+        description: Optional[str] = None,
+    ) -> Optional[Collection]:
+        """Edit what a person reads on a collection (``POST update_collection``).
+
+        Only the arguments which are passed are changed: ``display_name`` (the
+        server refuses an empty one) and ``description`` (an empty string
+        clears it).  At least one of the two has to be given.  The technical
+        name is not editable — it names the collection in Milvus as well, so
+        renaming it would mean recreating every vector.
+
+        Returns the collection read back after the change, or ``None`` when it
+        is no longer visible to the user.
+        """
+        payload: Dict[str, Any] = {"collection_name": _name(collection)}
+        if display_name is not None:
+            payload["collection_display_name"] = _require_text(
+                display_name, "display_name"
+            )
+        if description is not None:
+            if not isinstance(description, str):
+                raise SSEValueError("description must be a string")
+            payload["collection_description"] = description
+        if len(payload) == 1:
+            raise SSEValueError(
+                "update_collection needs display_name or description"
+            )
+
+        self.post(endpoints.UPDATE_COLLECTION, payload)
+        return self.get_collection(payload["collection_name"])
+
     def list_organisation_users(
         self, *, include_self: bool = True
     ) -> List[OrganisationMember]:

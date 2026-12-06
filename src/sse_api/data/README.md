@@ -56,6 +56,7 @@ data/
 |--------------------------------------------|--------------------------------------------------------------------------------------------------------------------|
 | **new_collection**                         | Create a new `CollectionOfDocuments` with embedding & reranker settings, optional `chunking` (`max_tokens_in_chunk`, `number_of_overlap_tokens`) and `strict_chunking`; optionally link to an organisation group. The name is cleaned into a Milvus identifier (see below) and answered back as `collection_name`. |
 | **collections**                            | List all collections accessible to the authenticated user (personal + organisation‑wide).                          |
+| **update_collection**                      | Edit what a person reads on a collection — `collection_display_name` and `collection_description` (owner only, at least one of the two). |
 | **upload_and_index_files**                 | Accept multipart file upload, store files, run relational indexing, and optionally trigger Milvus indexing.        |
 | **add_and_index_texts**                    | Accept raw JSON‑encoded texts (already split into pages) and index them directly.                                  |
 | **categories**, **documents**              | Retrieve distinct categories or document names for a given collection.                                             |
@@ -153,10 +154,16 @@ caps the result at `MILVUS_COLLECTION_NAME_MAX_LENGTH`.
 the `collection_name` it stored and refuses a name which cleans to nothing with
 `INVALID_PARAMS`. A UI which prefixes the name with the login of the user
 (Milvus names are unique across the whole engine, while a collection belongs to
-one creator) applies the same rule to its own prefix. Renaming an existing
-collection is deliberately not offered — it would mean recreating every vector
-— so `display_name` and `description` stay the human-readable half of a
-collection.
+one creator) applies the same rule to its own prefix.
+
+Renaming an existing collection is deliberately not offered — it would mean
+recreating every vector — so the human-readable half is what stays editable:
+`POST update_collection` (`collection_name` with `collection_display_name`
+and/or `collection_description`, at least one of the two; `MAX_COLLECTION_*_LENGTH`
+cap them, an empty description clears it) changes those two and nothing else,
+for the owner of the collection only, like `set_collection_options` and
+`set_collection_sharing`. A collection which is merely shared with a user is
+reported as not found.
 
 ### What the embedder sees
 
