@@ -103,7 +103,7 @@ def clean_collection_name(
     name = name.strip("_")[:limit].strip("_")
     if name[:1].isdigit():
         # An identifier cannot open with a digit
-        name = f"_{name}"
+        name = f"_{name}"[:limit].rstrip("_")
     return name
 
 

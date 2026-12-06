@@ -56,6 +56,11 @@ class CleanCollectionNameTests(SimpleTestCase):
         self.assertEqual(len(long_name), MILVUS_COLLECTION_NAME_MAX_LENGTH)
         self.assertFalse(long_name.endswith("_"))
 
+    def test_the_cap_survives_the_leading_underscore(self):
+        digits = clean_collection_name("7" * 400)
+        self.assertTrue(digits.startswith("_"))
+        self.assertEqual(len(digits), MILVUS_COLLECTION_NAME_MAX_LENGTH)
+
     def test_a_shorter_cap_keeps_the_beginning_of_the_name(self):
         cleaned = clean_collection_name("user_docs_long", max_length=10)
         # cut at the separator, which is then dropped rather than kept at the end
