@@ -4,7 +4,7 @@ All notable changes to the Semantic Search Engine are documented in this file.
 
 | Version | Changelog |
 |---------|-----------|
-| [0.1.10](#0110) | The name of a collection becomes the identifier Milvus accepts and its details become editable. `sse_api/data/core/naming.py` (`clean_collection_name`, `is_clean_collection_name`) folds the accented letters (ą → `a`, ł → `l`, ß → `ss`), lowercases, replaces every run of characters the identifier does not know with a single underscore, drops the underscores at both ends, prefixes an underscore to a name which would open with a digit and caps the length at 255 (`MILVUS_COLLECTION_NAME_MAX_LENGTH`); `POST /api/v1/new_collection` cleans the name before either database sees it, answers with the `collection_name` it stored and refuses a name which cleans to nothing with `INVALID_PARAMS`, and `sse_lib.SSEClient.create_collection` returns the collection under the name the server reported — and the details of a collection become editable: `POST /api/v1/update_collection` takes `collection_display_name` (200 characters at most) and/or `collection_description` (4000), owner only, the technical name staying untouched because renaming it would mean recreating every vector, with `sse_lib.SSEClient.update_collection()` — and the client library serves a deployment which renames its endpoints and the two UIs of `semantic-search-engine-ui`: `sse_lib.Transport(..., endpoints=...)` and `sse_lib.SSEClient(..., endpoint_paths=...)` map an endpoint name onto the path a configuration file names (`{"chats": "v2/conversations"}`) — `url_for` reads the table, a name it does not carry keeps its default name under the prefix of the client and an absolute URL is still used as it is — so both UIs, which read the paths of their API from the `ep` section of their `ui-configuration.json`, no longer carry a subclass of `Transport` of their own; and `SSEClient.refresh_token` hands back the refresh token of an SSO login which the client stores from the answer of `login_with_code` / `refresh_access_token`, which is what an application keeping the session of a user reads after a refresh. The version of the root `pyproject.toml` follows `.version`, which had stayed at `0.1.0` |
+| [0.1.10](#0110) | The name of a collection becomes the identifier Milvus accepts and its details become editable. `sse_api/data/core/naming.py` (`clean_collection_name`, `is_clean_collection_name`) folds the accented letters (ą → `a`, ł → `l`, ß → `ss`), lowercases, replaces every run of characters the identifier does not know with a single underscore, drops the underscores at both ends, prefixes an underscore to a name which would open with a digit and caps the length at 255 (`MILVUS_COLLECTION_NAME_MAX_LENGTH`); `POST /api/v1/new_collection` cleans the name before either database sees it, answers with the `collection_name` it stored and refuses a name which cleans to nothing with `INVALID_PARAMS`, and `sse_lib.SSEClient.create_collection` returns the collection under the name the server reported — and the details of a collection become editable: `POST /api/v1/update_collection` takes `collection_display_name` (200 characters at most) and/or `collection_description` (4000), owner only, the technical name staying untouched because renaming it would mean recreating every vector, with `sse_lib.SSEClient.update_collection()` — and the client library serves a deployment which renames its endpoints and the two UIs of `semantic-search-engine-ui`: `sse_lib.Transport(..., endpoints=...)` and `sse_lib.SSEClient(..., endpoint_paths=...)` map an endpoint name onto the path a configuration file names (`{"chats": "v2/conversations"}`) — `url_for` reads the table, a name it does not carry keeps its default name under the prefix of the client and an absolute URL is still used as it is — so both UIs, which read the paths of their API from the `ep` section of their `ui-configuration.json`, no longer carry a subclass of `Transport` of their own; and `SSEClient.refresh_token` hands back the refresh token of an SSO login which the client stores from the answer of `login_with_code` / `refresh_access_token`, which is what an application keeping the session of a user reads after a refresh. The version of the root `pyproject.toml` follows `.version`, which had stayed at `0.1.0` — and the engine gains a server of its own on the other side of the API: `mcp/` is a second, separately installable package (`sse-mcp` — a `pyproject.toml` with the console script `sse-mcp`, its own venv and its own dependencies, the `mcp` SDK and `sse_lib` and nothing else) which serves a deployment to any Model Context Protocol client (Copilot in VS Code, Copilot CLI, the cloud agent, Claude, Cursor, PyCharm) as fifteen read-only tools, over stdio or streamable HTTP, configured entirely by the environment, with the payload of a search cut to a token budget and every failure answered as one sentence, and `mcp/run-server.sh`, which starts it from the `.env` of the directory it is run in |
 | [0.1.9](#019) | Search quality: the engine core no longer ships the ML stack (text cleaning, token counting and truncation move to the model service — `POST /v1/tokenize`, `/v1/truncate`, `/v1/denoise`), indexing embeds chunks with a document context header (document, category, path, section), the Milvus `filename` / `document_name` filter bug is fixed, short chunks (40+ characters) reach the index, texts are split on paragraph, code-fence and table boundaries, every collection stores its own search profile and RAG model (`POST /api/v1/set_collection_options`; the search and generation endpoints fall back to the profile when the request names no value), the hybrid search is rebalanced: weighted RRF (`dense_weight` / `lexical_weight`), equal candidate pools for both legs, the document filter on the full-text leg, the cosine similarity surviving the fusion, per-model `query_instruction` for asymmetric embedders and HNSW tuned for recall, and the post-retrieval stage: the reranker sees the name of the document it scores, a bigger rerank pool, per-document chunk caps (MMR-style diversification), a logarithmic document mass and the stitching of neighbouring chunks into one passage for the RAG context; the evaluation gains the standard IR metrics (NDCG, MRR, Precision/Recall, AP/MAP) scored on every question and a grid-search tuner of the fusion weights, the RRF constant and the rerank switch, extractive question answering and the token chunking of the indexed pages moving to the model service (`POST /v1/extractive_qa`, `POST /v1/chunk`), the engine verified to import without `torch`, `transformers` or `sentence-transformers`, and `radlab_data` installed from PyPI (`radlab-data`) instead of git; and the search spans several collections at once: `POST /api/search_with_options` and the chat endpoints accept `collection_names` with `multi_collection_mode` (`per_collection` or the default `global_limit`), every hit carries its collection (`collection_name`, `collection_display_name`, `original_document_name`) and a collection-prefixed `document_name`, the pooled hits are ranked by `score_normalized` so different score scales stay comparable, the merged `stats` are rescaled globally, the search options of all collections are merged (the larger value wins, the request on top) while scope filters such as `categories` stay per collection (`collection_search_options`), the selection is persisted in `UserQuery.query_options` and in the search options of a chat, and a multi-collection RAG answer is forced into the numbered citation mode; uploads carry per-file metadata — inline `file_metadata` JSON or an uploaded `file_metadata_file` (`FILE_METADATA_MAX_BYTES`), mapped to `Document.category` / `Document.metadata_json` and validated before storage; `sse_lib.SSEClient.upload_files` accepts both forms — and a collection is shared inside its organisation: `POST /api/v1/set_collection_sharing` sets the scope (`private`, `users`, `organisation`) and the non-owner permission (`read` or `write`), `GET /api/v1/organisation_users` lists the colleagues to share with, `GET /api/v1/collections` answers with `owner` / `is_owner` / `can_edit` and a `sharing` summary, a read-only sharee can search and chat but not upload or index, and `sse_lib` gains `SSEClient.list_organisation_users()` / `SSEClient.set_collection_sharing()` |
 | [0.1.8](#018) | Standalone model service (`src/sse_models`) with `POST /v1/embed` / `POST /v1/rerank`, run with `./run.sh models` or `./run-models.sh`: the engine can delegate embedding and reranking to it (`SSE_MODEL_SERVICE_ENABLED`) with a circuit breaker and in-process fallback, or run inference on another machine entirely. Keyword filters in search (`options.keywords` with `keywords_match: "and"` / `"any"`), lexical-only search (`"lexical_only": true` answers from the full-text leg alone, `score_scale: "fts"`), a `POST update_knowledge_quality` endpoint with monotonic per-document upvote/downvote counters, and `model_embedder` / `model_reranker` in `GET collections` |
 | [0.1.7](#017) | Deletion of user chats: `POST delete_chat` (also accepted as `DELETE`, `chat_id` / `chat_ids[]`), `ChatDeletionController`, and `sse_lib.SSEClient.delete_chat` (`endpoints.DELETE_CHAT`). Deleting a collection also removes messages and states of its chats cleanly. Chat history (`GET chats` and `GET get_chat_by_hash`) now serializes messages with `DeepMessageSerializer` (including `state` with RAG responses, answers, and citations) and `collection_name` |
@@ -74,6 +74,73 @@ All notable changes to the Semantic Search Engine are documented in this file.
   and reads the rotated one back after a refresh; before, it had to reach
   into `client._refresh_token`.
 
+#### The MCP server of a deployment (`mcp/`)
+- `mcp/` is a second package of the repository, installable on its own
+  (`sse-mcp`, a console script of the same name, its own venv, its own
+  dependencies: the `mcp` SDK and `sse_lib` and nothing else).  It serves a
+  deployment to any **Model Context Protocol** client — GitHub Copilot in
+  VS Code, Copilot CLI, the cloud agent, Claude Desktop, Cursor, PyCharm —
+  so a coding agent can search the indexed collections, read the documents
+  behind a hit and ask for a RAG answer.
+- The server is a thin process: every call travels over HTTP through
+  `sse_lib`, so it never imports Django, `pymilvus` or `torch`, starts in
+  about a second and runs from a laptop against a remote API.
+  `src/sse_mcp/` splits the work into `config.py` (the environment,
+  validated once, at startup), `client.py` (the one `SSEClient`, which logs
+  in lazily on the first tool call and keeps the token for the life of the
+  process), `projection.py` (the payload), `errors.py` (one sentence per
+  failure), `server.py` (the transport and `--check`) and `tools/` (the
+  fifteen bodies).
+- The tools are **read only**: `list_collections`, `list_documents`,
+  `list_categories`, `get_document_content`, `search`, `rewrite_query`,
+  `generate_answer`, `list_generative_models`, `list_filter_options`,
+  `list_question_templates`, `list_embedders`, `list_rerankers`,
+  `list_search_history`, `get_search` and `whoami`.  Every one carries
+  `readOnlyHint: true`, which is what an approval prompt and Copilot's code
+  review act on; there is no upload, no indexing, no deletion and no rating.
+  `search` and `generate_answer` do write a row of the search history and say
+  so in their description, so a client does not read them as mutations.
+- The whole server is configured by the environment (`.env.example` carries
+  the table): `SSE_API_HOST` and the credentials (`SSE_MCP_USERNAME` /
+  `SSE_MCP_PASSWORD`, or a static `SSE_API_TOKEN`), the transport
+  (`SSE_MCP_TRANSPORT`, `SSE_MCP_HTTP_HOST` / `_PORT` / `_PATH`), the
+  defaults of a call (`SSE_MCP_DEFAULT_COLLECTION`,
+  `SSE_MCP_ALLOW_COLLECTIONS`, `SSE_MCP_MAX_RESULTS`) and the budget
+  (`SSE_MCP_MAX_CHARS_PER_HIT`, `SSE_MCP_TOTAL_CHAR_BUDGET`).  A bad value
+  fails at startup with one sentence naming the variable.
+- The payload is projected, because the raw answer of `search_with_options`
+  carries `text_str` next to `left_context` and `right_context` of every hit
+  and duplicates most of it in `structured_results` — 10-40k tokens for one
+  call.  `projection.py` keeps the fields a model reasons with, cuts a hit at
+  a sentence boundary, drops the hits of the tail over the budget (reporting
+  `dropped_hits`) and renders a readable block beside the structured payload;
+  one search of eight hits stays under ~4k tokens.
+- A failure never reaches the model as a stack trace: `errors.py` maps
+  `SSEAPIError` and a transport failure onto one sentence which says what to
+  do next — a denied collection becomes "call `list_collections`" — and the
+  tool raises `ToolError`, the only exception the SDK passes through,
+  everything else turning into a generic "Error executing tool".
+- Two transports: `stdio`, which a client spawns, and streamable HTTP for a
+  shared deployment, which additionally requires the credentials because no
+  client passes them per process.  The log goes to stderr in both, since over
+  stdio stdout is the JSON-RPC channel.
+
+#### `mcp/run-server.sh`, the launcher
+- The launcher reads the `.env` of the directory it is **started from**, not
+  of the one it lives in, so one copy of `mcp/` serves any number of
+  deployments — and the *Working directory* of a client entry decides which
+  `.env` a server that client spawns reads.  The flags beat the file, and
+  the file beats the variables passed in front of the command.
+- It picks an interpreter by asking it to `import sse_mcp, sse_lib` (the
+  venvs first, then a python from outside every venv) and reports why each
+  candidate was rejected, which matters on a mount without exec bits, where
+  `.venv/bin/python` can be executable and still broken.
+- It refuses to start without `SSE_API_HOST`, or over HTTP without
+  credentials, naming the file they were supposed to come from; it logs to
+  stderr in every mode; and it ends with `exec`, so it lives in the
+  foreground under `systemd`.  `--check` probes the deployment once and
+  `--dry-run` prints the resolved command.
+
 ### Changed
 
 #### What `new_collection` stores and answers
@@ -90,6 +157,19 @@ All notable changes to the Semantic Search Engine are documented in this file.
 - The root `pyproject.toml` declared `version = "0.1.0"`, which had not moved
   since the first release while `.version` and `sse_lib.__version__` moved.
   It now carries the release version (`0.1.10`), so the three agree.
+
+#### The gate of the repository reaches `mcp/`
+- `setup.cfg` teaches flake8 to skip `.venv` by name rather than by path, so
+  the venv of the module is excluded the same way as the one of the
+  repository.
+- The `mcp/` row of `DEPENDENCIES.md` described the directory as a place of
+  "Model Context Protocol server implementations (FastMCP servers and
+  Ollama client)"; it now names the package which stands there.
+- The module keeps its own gate on purpose: `mcp/pyproject.toml` carries
+  `pytest`, `black` and `flake8` for it, and it is not added to the
+  `testpaths` of the root `pyproject.toml` nor to `mypy` in `check-dev.sh`
+  until its SDK is installed in the venv of the repository as well.  Both
+  `black .` and `flake8 .` from the root do reach it, and answer clean.
 
 ## [0.1.9]
 
