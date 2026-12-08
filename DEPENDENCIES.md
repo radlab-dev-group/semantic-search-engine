@@ -212,7 +212,7 @@ Used for local development of PostgreSQL and Milvus services:
 
 | Directory | Purpose |
 |-----------|---------|
-| `mcp/` | Model Context Protocol server implementations (FastMCP servers and Ollama client) |
+| `mcp/` | Read-only Model Context Protocol server of the SSE REST API (`sse-mcp`, pip-installable, own venv; depends on the `mcp` SDK and `sse_lib` only) |
 | `src/sse_tools/` | Standalone admin utilities, evaluation scripts (BLEU, ROUGE, IR metrics, hyperparameter tuner), and document converters |
 | `src/sse_models/` | Standalone model service (embed, rerank, tokenize, truncate, denoise, extractive QA, token chunking — FastAPI, own `requirements-models.txt`) |
 | `sse_lib/` | Standalone Python client library of the SSE REST API (installable with pip) |
