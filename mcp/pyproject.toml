@@ -1,0 +1,82 @@
+# Standalone, pip-installable Model Context Protocol server of the SSE REST API.
+#
+#   pip install ./sse_lib ./mcp         # from a checkout
+#   pip install -e ./sse_lib -e ./mcp   # development install
+#
+# READ ONLY by design: search and the read endpoints, no upload, no indexing,
+# no deletion, no rating.  It depends on the `mcp` SDK and on `sse-lib` and
+# nothing else, so it never imports django, pymilvus or torch.
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sse-mcp"
+description = "Read-only Model Context Protocol server for the Semantic Search Engine (SSE)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+authors = [{ name = "RadLab" }]
+keywords = [
+    "semantic-search",
+    "rag",
+    "mcp",
+    "model-context-protocol",
+    "copilot",
+    "sse",
+    "search-engine",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Typing :: Typed",
+]
+dependencies = [
+    "mcp>=2.3,<3.0",
+    # Written against sse-lib 0.1.5; PyPI still serves 0.1.3, so a checkout
+    # installs the sibling directory (pip install ../sse_lib) rather than the
+    # published release.
+    "sse-lib>=0.1.0",
+]
+dynamic = ["version"]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0,<10.0",
+    "black>=24.1,<26.0",
+    "flake8>=7.0,<8.0",
+]
+
+[project.scripts]
+sse-mcp = "sse_mcp.server:main"
+
+[project.urls]
+Homepage = "https://github.com/radlab-dev-group/semantic-search-engine"
+Repository = "https://github.com/radlab-dev-group/semantic-search-engine"
+Issues = "https://github.com/radlab-dev-group/semantic-search-engine/issues"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.dynamic]
+version = { attr = "sse_mcp.__version__" }
+
+[tool.black]
+line-length = 85
+target-version = ["py310", "py311", "py312"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "e2e: talks to a live SSE API (skipped without SSE_E2E_HOST)",
+]
