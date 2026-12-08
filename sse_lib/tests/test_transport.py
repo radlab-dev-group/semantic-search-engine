@@ -70,6 +70,17 @@ class TransportTest(unittest.TestCase):
             f"{HOST}/api/search_with_options",
         )
 
+    def test_url_for_reads_the_paths_of_the_endpoint_table(self):
+        transport, _ = self.make(
+            endpoints={"chats": "/v2/conversations/", "blank": "   "}
+        )
+        self.assertEqual(transport.url_for("chats"), f"{HOST}/api/v2/conversations")
+        self.assertEqual(transport.url_for("/chats"), f"{HOST}/api/v2/conversations")
+        # a name the table does not carry - or carries without a path - keeps
+        # its default name under the prefix of the client
+        self.assertEqual(transport.url_for("documents"), f"{HOST}/api/documents")
+        self.assertEqual(transport.url_for("blank"), f"{HOST}/api/blank")
+
     def test_successful_envelope_returns_the_body(self):
         transport, _ = self.make(ok({"collections": [{"id": 1}]}))
         self.assertEqual(transport.get("collections"), {"collections": [{"id": 1}]})

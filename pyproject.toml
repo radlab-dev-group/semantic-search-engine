@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sse-engine"
-version = "0.1.0"
+version = "0.1.10"
 description = "Semantic Search Engine - Django REST API server"
 requires-python = ">=3.10"
 
