@@ -152,6 +152,7 @@ The fake session returns real `requests.Response` objects with the envelope
 | Client method | REST endpoint |
 |---------------|---------------|
 | `create_collection(...)` | `POST new_collection` |
+| `update_collection(collection, display_name=..., description=...)` | `POST update_collection` — the display name and the description of a collection, then a re-read; the technical name is not editable |
 | `list_collections()`, `get_collection(name)`, `collection_exists(name)` | `GET collections` |
 | `list_categories(collection)` | `GET categories` |
 | `list_documents(collection, with_disabled=False)`, `list_document_details(collection)` | `GET documents` |

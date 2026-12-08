@@ -425,6 +425,7 @@ class ChunkingValidatorTests(SimpleTestCase):
 class NewCollectionEndpointTests(ChunkingTestCase):
     def base_payload(self, **kwargs):
         payload = {
+            # the hyphen is cleaned into an underscore (see test_collection_naming)
             "collection_name": "new-collection",
             "collection_display_name": "New collection",
             "collection_description": "Chunking tests",
@@ -458,7 +459,7 @@ class NewCollectionEndpointTests(ChunkingTestCase):
         )
         self.assertTrue(response.data["body"]["strict_chunking"])
         collection = self.reload(
-            CollectionOfDocuments.objects.get(name="new-collection")
+            CollectionOfDocuments.objects.get(name="new_collection")
         )
         self.assertEqual(
             collection.chunking(),
@@ -478,7 +479,7 @@ class NewCollectionEndpointTests(ChunkingTestCase):
                 "number_of_overlap_tokens": DEFAULT_NUMBER_OF_OVERLAP_TOKENS,
             },
         )
-        collection = CollectionOfDocuments.objects.get(name="new-collection")
+        collection = CollectionOfDocuments.objects.get(name="new_collection")
         self.assertEqual(collection.metadata_json, None)
 
     def test_chunk_which_does_not_fit_the_embedder_is_refused(self):
@@ -487,7 +488,7 @@ class NewCollectionEndpointTests(ChunkingTestCase):
         self.assertFalse(response.data["status"])
         self.assertEqual(response.data["errors"][0]["error_code"], "000005_DATA")
         self.assertFalse(
-            CollectionOfDocuments.objects.filter(name="new-collection").exists()
+            CollectionOfDocuments.objects.filter(name="new_collection").exists()
         )
 
     def test_broken_chunking_is_a_validation_error(self):
@@ -500,7 +501,7 @@ class NewCollectionEndpointTests(ChunkingTestCase):
                 response = self.create(chunking=chunking)
                 self.assertFalse(response.data["status"])
         self.assertFalse(
-            CollectionOfDocuments.objects.filter(name="new-collection").exists()
+            CollectionOfDocuments.objects.filter(name="new_collection").exists()
         )
 
 

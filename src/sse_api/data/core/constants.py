@@ -167,3 +167,18 @@ COLLECTION_SHARING_PERMISSIONS = (
     SHARING_PERMISSION_WRITE,
 )
 DEFAULT_SHARING_PERMISSION = SHARING_PERMISSION_READ
+
+# ---------------------------------------------------------------------------
+# The details of a collection a person reads (``api/update_collection``).
+#
+# The technical name of a collection is its name in Milvus and does not change
+# after it is created (see data/core/naming.py); what an owner may still edit
+# is the display name and the description.  Both are free text in the database,
+# so the ceilings below are what an edit may carry, not a schema limit.
+# ---------------------------------------------------------------------------
+
+#: Longest display name of a collection an edit may carry.
+MAX_COLLECTION_DISPLAY_NAME_LENGTH = 200
+
+#: Longest description of a collection an edit may carry.
+MAX_COLLECTION_DESCRIPTION_LENGTH = 4000

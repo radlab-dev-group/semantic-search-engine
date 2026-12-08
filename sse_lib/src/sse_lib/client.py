@@ -339,9 +339,10 @@ class SSEClient:
 
         ``embedder`` and ``reranker`` must be names served by the backend, see
         :meth:`list_embedders` / :meth:`list_rerankers`; ``index_type`` is one
-        of :data:`sse_lib.options.INDEX_TYPES`.  Spaces in ``name`` are
-        replaced by underscores by the server, so the returned collection may
-        carry a slightly different name.
+        of :data:`sse_lib.options.INDEX_TYPES`.  The server turns ``name`` into
+        an identifier Milvus accepts (lowercase letters, digits and
+        underscores, at most 255 characters), so the returned collection may
+        carry a cleaned name; ``Collection.name`` is the one that was stored.
 
         ``chunking`` declares once how the texts of the collection are split,
         ``{"max_tokens_in_chunk": 500, "number_of_overlap_tokens": 64}`` (a
@@ -383,10 +384,14 @@ class SSEClient:
             metadata["chunking"] = created["chunking"]
         if created.get("strict_chunking") is not None:
             metadata["strict_chunking"] = bool(created["strict_chunking"])
+        # The server cleans the name into an identifier Milvus accepts (spaces,
+        # accents, punctuation) and answers with the name it stored; the
+        # replace() is the fallback of an engine which reports no name yet.
+        stored_name = str(created.get("collection_name") or "").strip()
         return Collection.from_api(
             None,
             id=created.get("collection_id"),
-            name=name.replace(" ", "_"),
+            name=stored_name or name.replace(" ", "_"),
             display_name=payload["collection_display_name"],
             description=payload["collection_description"],
             metadata_json=metadata,
@@ -445,6 +450,41 @@ class SSEClient:
 
         self.post(endpoints.SET_COLLECTION_OPTIONS, payload)
         return self.get_collection(_name(collection))
+
+    def update_collection(
+        self,
+        collection: CollectionLike,
+        *,
+        display_name: Optional[str] = None,
+        description: Optional[str] = None,
+    ) -> Optional[Collection]:
+        """Edit what a person reads on a collection (``POST update_collection``).
+
+        Only the arguments which are passed are changed: ``display_name`` (the
+        server refuses an empty one) and ``description`` (an empty string
+        clears it).  At least one of the two has to be given.  The technical
+        name is not editable — it names the collection in Milvus as well, so
+        renaming it would mean recreating every vector.
+
+        Returns the collection read back after the change, or ``None`` when it
+        is no longer visible to the user.
+        """
+        payload: Dict[str, Any] = {"collection_name": _name(collection)}
+        if display_name is not None:
+            payload["collection_display_name"] = _require_text(
+                display_name, "display_name"
+            )
+        if description is not None:
+            if not isinstance(description, str):
+                raise SSEValueError("description must be a string")
+            payload["collection_description"] = description
+        if len(payload) == 1:
+            raise SSEValueError(
+                "update_collection needs display_name or description"
+            )
+
+        self.post(endpoints.UPDATE_COLLECTION, payload)
+        return self.get_collection(payload["collection_name"])
 
     def list_organisation_users(
         self, *, include_self: bool = True

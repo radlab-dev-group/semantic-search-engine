@@ -2,6 +2,7 @@ from django.urls import path
 
 from sse_api.data.api import (
     NewCollection,
+    UpdateCollection,
     UploadAndIndexFilesToCollection,
     AddAndIndexTextsFromEP,
     ListCollections,
@@ -32,6 +33,11 @@ urlpatterns = [
         prepare_api_url("new_collection"),
         NewCollection.as_view(),
         name="new_collection",
+    ),
+    path(
+        prepare_api_url("update_collection"),
+        UpdateCollection.as_view(),
+        name="update_collection",
     ),
     path(
         prepare_api_url("collections"),

@@ -160,6 +160,23 @@ class CollectionsTest(unittest.TestCase):
         # The server replaces spaces with underscores.
         self.assertEqual(collection.name, "my_docs")
 
+    def test_create_collection_reports_the_name_the_server_stored(self):
+        client = build_client(
+            [ok({"collection_id": 8, "collection_name": "moje_dokumenty_v2"})]
+        )
+        collection = client.create_collection(
+            "Moje dokumenty (v2)!",
+            description="Test collection",
+            embedder="e",
+            reranker="r",
+        )
+        # sent as typed, answered with the cleaned name
+        self.assertEqual(
+            client.fake_session.calls[0].json["collection_name"],
+            "Moje dokumenty (v2)!",
+        )
+        self.assertEqual(collection.name, "moje_dokumenty_v2")
+
     def test_create_collection_with_group(self):
         client = build_client([ok({"collection_id": 1})])
         client.create_collection(
@@ -249,6 +266,56 @@ class CollectionsTest(unittest.TestCase):
                         reranker="r",
                         chunking=chunking,
                     )
+        self.assertEqual(client.fake_session.calls, [])
+
+    def test_update_collection_edits_the_details_and_reads_it_back(self):
+        client = build_client(
+            [
+                ok({"collection_name": "docs", "display_name": "Dokumenty"}),
+                ok(
+                    {
+                        "collections": [
+                            {
+                                "name": "docs",
+                                "display_name": "Dokumenty",
+                                "description": "Opis",
+                            }
+                        ]
+                    }
+                ),
+            ]
+        )
+        collection = client.update_collection(
+            "docs", display_name="Dokumenty", description="Opis"
+        )
+        call = client.fake_session.calls[0]
+        self.assertEqual(call.url, "http://sse.test:8271/api/update_collection")
+        self.assertEqual(call.json["collection_name"], "docs")
+        self.assertEqual(
+            {key: value for key, value in call.json.items() if key != "lang"},
+            {
+                "collection_name": "docs",
+                "collection_display_name": "Dokumenty",
+                "collection_description": "Opis",
+            },
+        )
+        self.assertIsNotNone(collection)
+        self.assertEqual(collection.display_name, "Dokumenty")
+
+    def test_update_collection_sends_only_what_was_given(self):
+        client = build_client([ok({}), ok({"collections": []})])
+        client.update_collection("docs", description="")
+        sent = client.fake_session.calls[0].json
+        self.assertEqual(sent["collection_name"], "docs")
+        self.assertEqual(sent["collection_description"], "")
+        self.assertNotIn("collection_display_name", sent)
+
+    def test_update_collection_needs_something_to_change(self):
+        client = build_client([])
+        for kwargs in ({}, {"display_name": "  "}, {"description": 7}):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(SSEValueError):
+                    client.update_collection("docs", **kwargs)
         self.assertEqual(client.fake_session.calls, [])
 
     def test_list_collections_exposes_collection_settings(self):

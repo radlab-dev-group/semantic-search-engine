@@ -32,6 +32,7 @@ REFRESH_TOKEN = "refresh_token"
 
 # --- collections & indexing (sse_api/data) -------------------------------
 NEW_COLLECTION = "new_collection"
+UPDATE_COLLECTION = "update_collection"
 COLLECTIONS = "collections"
 CATEGORIES = "categories"
 DOCUMENTS = "documents"
@@ -90,6 +91,7 @@ ALL_ENDPOINTS = frozenset(
         LOGIN_URL,
         REFRESH_TOKEN,
         NEW_COLLECTION,
+        UPDATE_COLLECTION,
         COLLECTIONS,
         CATEGORIES,
         DOCUMENTS,
