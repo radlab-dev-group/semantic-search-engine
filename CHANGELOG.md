@@ -4,7 +4,8 @@ All notable changes to the Semantic Search Engine are documented in this file.
 
 | Version | Changelog |
 |---------|-----------|
-| [0.1.9](#019) | Search quality: the engine core no longer ships the ML stack (text cleaning, token counting and truncation move to the model service — `POST /v1/tokenize`, `/v1/truncate`, `/v1/denoise`), indexing embeds chunks with a document context header (document, category, path, section), the Milvus `filename` / `document_name` filter bug is fixed, short chunks (40+ characters) reach the index, texts are split on paragraph, code-fence and table boundaries, every collection stores its own search profile and RAG model (`POST /api/v1/set_collection_options`; the search and generation endpoints fall back to the profile when the request names no value), the hybrid search is rebalanced: weighted RRF (`dense_weight` / `lexical_weight`), equal candidate pools for both legs, the document filter on the full-text leg, the cosine similarity surviving the fusion, per-model `query_instruction` for asymmetric embedders and HNSW tuned for recall, and the post-retrieval stage: the reranker sees the name of the document it scores, a bigger rerank pool, per-document chunk caps (MMR-style diversification), a logarithmic document mass and the stitching of neighbouring chunks into one passage for the RAG context; the evaluation gains the standard IR metrics (NDCG, MRR, Precision/Recall, AP/MAP) scored on every question and a grid-search tuner of the fusion weights, the RRF constant and the rerank switch, extractive question answering and the token chunking of the indexed pages moving to the model service (`POST /v1/extractive_qa`, `POST /v1/chunk`), the engine verified to import without `torch`, `transformers` or `sentence-transformers`, and `radlab_data` installed from PyPI (`radlab-data`) instead of git; and the search spans several collections at once: `POST /api/search_with_options` and the chat endpoints accept `collection_names` with `multi_collection_mode` (`per_collection` or the default `global_limit`), every hit carries its collection (`collection_name`, `collection_display_name`, `original_document_name`) and a collection-prefixed `document_name`, the pooled hits are ranked by `score_normalized` so different score scales stay comparable, the merged `stats` are rescaled globally, the search options of all collections are merged (the larger value wins, the request on top) while scope filters such as `categories` stay per collection (`collection_search_options`), the selection is persisted in `UserQuery.query_options` and in the search options of a chat, and a multi-collection RAG answer is forced into the numbered citation mode; uploads carry per-file metadata — inline `file_metadata` JSON or an uploaded `file_metadata_file` (`FILE_METADATA_MAX_BYTES`), mapped to `Document.category` / `Document.metadata_json` and validated before storage; `sse_lib.SSEClient.upload_files` accepts both forms — and a collection is shared inside its organisation: `POST /api/v1/set_collection_sharing` sets the scope (`private`, `users`, `organisation`) and the non-owner permission (`read` or `write`), `GET /api/v1/organisation_users` lists the colleagues to share with, `GET /api/v1/collections` answers with `owner` / `is_owner` / `can_edit` and a `sharing` summary, a read-only sharee can search and chat but not upload or index, and `sse_lib` gains `SSEClient.list_organisation_users()` / `SSEClient.set_collection_sharing()`, and the name of a collection is cleaned into a Milvus identifier (`new_collection` folds the accents, lowercases and answers with the `collection_name` it stored, `sse_api/data/core/naming.py`), and its details become editable — `POST /api/v1/update_collection` changes the display name and the description of a collection (owner only; the technical name stays, renaming it would mean recreating every vector), `sse_lib.SSEClient.update_collection()` |
+| [0.1.10](#0110) | The name of a collection becomes the identifier Milvus accepts and its details become editable. `sse_api/data/core/naming.py` (`clean_collection_name`, `is_clean_collection_name`) folds the accented letters (ą → `a`, ł → `l`, ß → `ss`), lowercases, replaces every run of characters the identifier does not know with a single underscore, drops the underscores at both ends, prefixes an underscore to a name which would open with a digit and caps the length at 255 (`MILVUS_COLLECTION_NAME_MAX_LENGTH`); `POST /api/v1/new_collection` cleans the name before either database sees it, answers with the `collection_name` it stored and refuses a name which cleans to nothing with `INVALID_PARAMS`, and `sse_lib.SSEClient.create_collection` returns the collection under the name the server reported — and the details of a collection become editable: `POST /api/v1/update_collection` takes `collection_display_name` (200 characters at most) and/or `collection_description` (4000), owner only, the technical name staying untouched because renaming it would mean recreating every vector, with `sse_lib.SSEClient.update_collection()` |
+| [0.1.9](#019) | Search quality: the engine core no longer ships the ML stack (text cleaning, token counting and truncation move to the model service — `POST /v1/tokenize`, `/v1/truncate`, `/v1/denoise`), indexing embeds chunks with a document context header (document, category, path, section), the Milvus `filename` / `document_name` filter bug is fixed, short chunks (40+ characters) reach the index, texts are split on paragraph, code-fence and table boundaries, every collection stores its own search profile and RAG model (`POST /api/v1/set_collection_options`; the search and generation endpoints fall back to the profile when the request names no value), the hybrid search is rebalanced: weighted RRF (`dense_weight` / `lexical_weight`), equal candidate pools for both legs, the document filter on the full-text leg, the cosine similarity surviving the fusion, per-model `query_instruction` for asymmetric embedders and HNSW tuned for recall, and the post-retrieval stage: the reranker sees the name of the document it scores, a bigger rerank pool, per-document chunk caps (MMR-style diversification), a logarithmic document mass and the stitching of neighbouring chunks into one passage for the RAG context; the evaluation gains the standard IR metrics (NDCG, MRR, Precision/Recall, AP/MAP) scored on every question and a grid-search tuner of the fusion weights, the RRF constant and the rerank switch, extractive question answering and the token chunking of the indexed pages moving to the model service (`POST /v1/extractive_qa`, `POST /v1/chunk`), the engine verified to import without `torch`, `transformers` or `sentence-transformers`, and `radlab_data` installed from PyPI (`radlab-data`) instead of git; and the search spans several collections at once: `POST /api/search_with_options` and the chat endpoints accept `collection_names` with `multi_collection_mode` (`per_collection` or the default `global_limit`), every hit carries its collection (`collection_name`, `collection_display_name`, `original_document_name`) and a collection-prefixed `document_name`, the pooled hits are ranked by `score_normalized` so different score scales stay comparable, the merged `stats` are rescaled globally, the search options of all collections are merged (the larger value wins, the request on top) while scope filters such as `categories` stay per collection (`collection_search_options`), the selection is persisted in `UserQuery.query_options` and in the search options of a chat, and a multi-collection RAG answer is forced into the numbered citation mode; uploads carry per-file metadata — inline `file_metadata` JSON or an uploaded `file_metadata_file` (`FILE_METADATA_MAX_BYTES`), mapped to `Document.category` / `Document.metadata_json` and validated before storage; `sse_lib.SSEClient.upload_files` accepts both forms — and a collection is shared inside its organisation: `POST /api/v1/set_collection_sharing` sets the scope (`private`, `users`, `organisation`) and the non-owner permission (`read` or `write`), `GET /api/v1/organisation_users` lists the colleagues to share with, `GET /api/v1/collections` answers with `owner` / `is_owner` / `can_edit` and a `sharing` summary, a read-only sharee can search and chat but not upload or index, and `sse_lib` gains `SSEClient.list_organisation_users()` / `SSEClient.set_collection_sharing()` |
 | [0.1.8](#018) | Standalone model service (`src/sse_models`) with `POST /v1/embed` / `POST /v1/rerank`, run with `./run.sh models` or `./run-models.sh`: the engine can delegate embedding and reranking to it (`SSE_MODEL_SERVICE_ENABLED`) with a circuit breaker and in-process fallback, or run inference on another machine entirely. Keyword filters in search (`options.keywords` with `keywords_match: "and"` / `"any"`), lexical-only search (`"lexical_only": true` answers from the full-text leg alone, `score_scale: "fts"`), a `POST update_knowledge_quality` endpoint with monotonic per-document upvote/downvote counters, and `model_embedder` / `model_reranker` in `GET collections` |
 | [0.1.7](#017) | Deletion of user chats: `POST delete_chat` (also accepted as `DELETE`, `chat_id` / `chat_ids[]`), `ChatDeletionController`, and `sse_lib.SSEClient.delete_chat` (`endpoints.DELETE_CHAT`). Deleting a collection also removes messages and states of its chats cleanly. Chat history (`GET chats` and `GET get_chat_by_hash`) now serializes messages with `DeepMessageSerializer` (including `state` with RAG responses, answers, and citations) and `collection_name` |
 | [0.1.6](#016) | Conversational RAG with memory: the generator sees the previous questions **and** answers, follow-up questions are rewritten into standalone retrieval queries (new `POST rewrite_query`), answers carry numbered source citations (`citations`, per-chat numbering, `answer_source`/`rewritten_query` in the reply) and short commands ("make it a table", "shorten", "translate") reuse the previous sources without a new search. Every search hit and citation carries the chunk's identity and position (`text_id`, `document_id`, `char_start`, `char_end`); `GET document_content?text_id=` opens exactly the chunk's page with a `highlight`. `sse_lib`: `rewrite_query()`, `generative_answer_with_citations()`, `document_content(text_id=...)` and the new reply/citation fields |
@@ -16,6 +17,54 @@ All notable changes to the Semantic Search Engine are documented in this file.
 | [0.1.0](#010) | Python client library, hybrid search, production deployment tooling, `src/` layout and CI |
 | [0.0.1](#001) | Initial version |
 
+
+## [0.1.10]
+
+### Added
+
+#### The name of a collection is a Milvus identifier
+- `CollectionOfDocuments.name` is the name of the collection in Milvus as
+  well, and a Milvus collection name is an identifier: ASCII letters, digits
+  and underscores, opening with a letter or an underscore, at most 255
+  characters.  A name typed by a person (`"Moje dokumenty z 2024 (v2)!"`) was
+  stored with only its spaces replaced, so PostgreSQL kept a name the vector
+  database refused.
+- `sse_api/data/core/naming.py` (`clean_collection_name`,
+  `is_clean_collection_name`) folds the accented letters (ą → `a`, ł → `l`,
+  ß → `ss`), lowercases the rest, replaces every run of characters the
+  identifier does not know with a single underscore, drops the underscores at
+  both ends, prefixes an underscore to a name which would open with a digit
+  and caps the length at `MILVUS_COLLECTION_NAME_MAX_LENGTH`.
+
+#### Editing the details of a collection
+- `POST /api/v1/update_collection` changes what a person reads on a
+  collection: `collection_display_name` and/or `collection_description`
+  (`collection_name` picks the collection, at least one of the two texts has
+  to be given, `MAX_COLLECTION_DISPLAY_NAME_LENGTH` = 200 and
+  `MAX_COLLECTION_DESCRIPTION_LENGTH` = 4000 cap them and an empty
+  description clears it). Only the **owner** may edit, the same as
+  `set_collection_options` and `set_collection_sharing`; a collection shared
+  with the user is reported as `COLLECTION_NOT_FOUND`. The answer carries the
+  `collection_name`, `display_name` and `description` which are stored.
+- The technical name is not among the editable fields on purpose: it names
+  the collection in Milvus as well, so renaming it would mean recreating
+  every vector. The validator is `collection_text(max_length)` in
+  `sse_api/core/validation.py`.
+- `sse_lib`: `SSEClient.update_collection(collection, display_name=...,
+  description=...)` sends the two texts and re-reads the collection
+  (endpoint `UPDATE_COLLECTION`).
+
+### Changed
+
+#### What `new_collection` stores and answers
+- `POST /api/v1/new_collection` cleans `collection_name` before either
+  database sees it, answers with the `collection_name` it stored (an engine
+  client no longer has to guess it) and refuses a name which cleans to
+  nothing with `INVALID_PARAMS`.  Renaming is deliberately not offered —
+  it would mean recreating the vectors — so the name stays as it is and
+  `display_name` / `description` remain the human-readable half.
+- `sse_lib`: `SSEClient.create_collection` returns the collection under the
+  name the server reported instead of the name it sent.
 
 ## [0.1.9]
 
@@ -307,24 +356,6 @@ All notable changes to the Semantic Search Engine are documented in this file.
   `is_owner`, `can_edit` and `sharing` (endpoints `ORGANISATION_USERS` /
   `SET_COLLECTION_SHARING`).
 
-#### Editing the details of a collection
-- `POST /api/v1/update_collection` changes what a person reads on a
-  collection: `collection_display_name` and/or `collection_description`
-  (`collection_name` picks the collection, at least one of the two texts has
-  to be given, `MAX_COLLECTION_DISPLAY_NAME_LENGTH` = 200 and
-  `MAX_COLLECTION_DESCRIPTION_LENGTH` = 4000 cap them and an empty
-  description clears it). Only the **owner** may edit, the same as
-  `set_collection_options` and `set_collection_sharing`; a collection shared
-  with the user is reported as `COLLECTION_NOT_FOUND`. The answer carries the
-  `collection_name`, `display_name` and `description` which are stored.
-- The technical name is not among the editable fields on purpose: it names
-  the collection in Milvus as well, so renaming it would mean recreating
-  every vector. The validator is `collection_text(max_length)` in
-  `sse_api/core/validation.py`.
-- `sse_lib`: `SSEClient.update_collection(collection, display_name=...,
-  description=...)` sends the two texts and re-reads the collection
-  (endpoint `UPDATE_COLLECTION`).
-
 ### Changed
 
 #### Dependencies of the engine
@@ -389,28 +420,6 @@ All notable changes to the Semantic Search Engine are documented in this file.
   once in the API layer and threaded through the pipeline
   (`indexing_pipeline.run_prepare` → `add_documents_from_list_of_files`),
   so a shared target is never re-created under the caller's name.
-
-#### The name of a collection
-- `CollectionOfDocuments.name` is the name of the collection in Milvus as
-  well, and a Milvus collection name is an identifier: ASCII letters, digits
-  and underscores, opening with a letter or an underscore, at most 255
-  characters.  A name typed by a person (`"Moje dokumenty z 2024 (v2)!"`) was
-  stored with only its spaces replaced, so PostgreSQL kept a name the vector
-  database refused.  `sse_api/data/core/naming.py`
-  (`clean_collection_name`, `is_clean_collection_name`) folds the accented
-  letters (`ą` → `a`, `ł` → `l`, `ß` → `ss`), lowercases the rest, replaces
-  every run of characters the identifier does not know with a single
-  underscore, drops the underscores at both ends, prefixes an underscore to a
-  name which would open with a digit and caps the length at
-  `MILVUS_COLLECTION_NAME_MAX_LENGTH`.
-- `POST /api/v1/new_collection` cleans `collection_name` before either
-  database sees it, answers with the `collection_name` it stored (an engine
-  client no longer has to guess it) and refuses a name which cleans to
-  nothing with `INVALID_PARAMS`.  Renaming is deliberately not offered —
-  it would mean recreating the vectors — so the name stays as it is and
-  `display_name` / `description` remain the human-readable half.
-- `sse_lib`: `SSEClient.create_collection` returns the collection under the
-  name the server reported instead of the name it sent.
 
 ### Fixed
 
