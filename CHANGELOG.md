@@ -4,8 +4,7 @@ All notable changes to the Semantic Search Engine are documented in this file.
 
 | Version | Changelog |
 |---------|-----------|
-| [0.1.11](#0111) | The client library serves a deployment which renames its endpoints and the two UIs of `semantic-search-engine-ui`: `sse_lib.Transport(..., endpoints=...)` and `sse_lib.SSEClient(..., endpoint_paths=...)` map an endpoint name onto the path a configuration file names (`{"chats": "v2/conversations"}`) — `url_for` reads the table, a name it does not carry keeps its default name under the prefix of the client and an absolute URL is still used as it is — so both UIs, which read the paths of their API from the `ep` section of their `ui-configuration.json`, no longer carry a subclass of `Transport` of their own; and `SSEClient.refresh_token` hands back the refresh token of an SSO login which the client stores from the answer of `login_with_code` / `refresh_access_token`, which is what an application keeping the session of a user reads after a refresh. The version of the root `pyproject.toml` follows `.version`, which had stayed at `0.1.0` |
-| [0.1.10](#0110) | The name of a collection becomes the identifier Milvus accepts and its details become editable. `sse_api/data/core/naming.py` (`clean_collection_name`, `is_clean_collection_name`) folds the accented letters (ą → `a`, ł → `l`, ß → `ss`), lowercases, replaces every run of characters the identifier does not know with a single underscore, drops the underscores at both ends, prefixes an underscore to a name which would open with a digit and caps the length at 255 (`MILVUS_COLLECTION_NAME_MAX_LENGTH`); `POST /api/v1/new_collection` cleans the name before either database sees it, answers with the `collection_name` it stored and refuses a name which cleans to nothing with `INVALID_PARAMS`, and `sse_lib.SSEClient.create_collection` returns the collection under the name the server reported — and the details of a collection become editable: `POST /api/v1/update_collection` takes `collection_display_name` (200 characters at most) and/or `collection_description` (4000), owner only, the technical name staying untouched because renaming it would mean recreating every vector, with `sse_lib.SSEClient.update_collection()` |
+| [0.1.10](#0110) | The name of a collection becomes the identifier Milvus accepts and its details become editable. `sse_api/data/core/naming.py` (`clean_collection_name`, `is_clean_collection_name`) folds the accented letters (ą → `a`, ł → `l`, ß → `ss`), lowercases, replaces every run of characters the identifier does not know with a single underscore, drops the underscores at both ends, prefixes an underscore to a name which would open with a digit and caps the length at 255 (`MILVUS_COLLECTION_NAME_MAX_LENGTH`); `POST /api/v1/new_collection` cleans the name before either database sees it, answers with the `collection_name` it stored and refuses a name which cleans to nothing with `INVALID_PARAMS`, and `sse_lib.SSEClient.create_collection` returns the collection under the name the server reported — and the details of a collection become editable: `POST /api/v1/update_collection` takes `collection_display_name` (200 characters at most) and/or `collection_description` (4000), owner only, the technical name staying untouched because renaming it would mean recreating every vector, with `sse_lib.SSEClient.update_collection()` — and the client library serves a deployment which renames its endpoints and the two UIs of `semantic-search-engine-ui`: `sse_lib.Transport(..., endpoints=...)` and `sse_lib.SSEClient(..., endpoint_paths=...)` map an endpoint name onto the path a configuration file names (`{"chats": "v2/conversations"}`) — `url_for` reads the table, a name it does not carry keeps its default name under the prefix of the client and an absolute URL is still used as it is — so both UIs, which read the paths of their API from the `ep` section of their `ui-configuration.json`, no longer carry a subclass of `Transport` of their own; and `SSEClient.refresh_token` hands back the refresh token of an SSO login which the client stores from the answer of `login_with_code` / `refresh_access_token`, which is what an application keeping the session of a user reads after a refresh. The version of the root `pyproject.toml` follows `.version`, which had stayed at `0.1.0` |
 | [0.1.9](#019) | Search quality: the engine core no longer ships the ML stack (text cleaning, token counting and truncation move to the model service — `POST /v1/tokenize`, `/v1/truncate`, `/v1/denoise`), indexing embeds chunks with a document context header (document, category, path, section), the Milvus `filename` / `document_name` filter bug is fixed, short chunks (40+ characters) reach the index, texts are split on paragraph, code-fence and table boundaries, every collection stores its own search profile and RAG model (`POST /api/v1/set_collection_options`; the search and generation endpoints fall back to the profile when the request names no value), the hybrid search is rebalanced: weighted RRF (`dense_weight` / `lexical_weight`), equal candidate pools for both legs, the document filter on the full-text leg, the cosine similarity surviving the fusion, per-model `query_instruction` for asymmetric embedders and HNSW tuned for recall, and the post-retrieval stage: the reranker sees the name of the document it scores, a bigger rerank pool, per-document chunk caps (MMR-style diversification), a logarithmic document mass and the stitching of neighbouring chunks into one passage for the RAG context; the evaluation gains the standard IR metrics (NDCG, MRR, Precision/Recall, AP/MAP) scored on every question and a grid-search tuner of the fusion weights, the RRF constant and the rerank switch, extractive question answering and the token chunking of the indexed pages moving to the model service (`POST /v1/extractive_qa`, `POST /v1/chunk`), the engine verified to import without `torch`, `transformers` or `sentence-transformers`, and `radlab_data` installed from PyPI (`radlab-data`) instead of git; and the search spans several collections at once: `POST /api/search_with_options` and the chat endpoints accept `collection_names` with `multi_collection_mode` (`per_collection` or the default `global_limit`), every hit carries its collection (`collection_name`, `collection_display_name`, `original_document_name`) and a collection-prefixed `document_name`, the pooled hits are ranked by `score_normalized` so different score scales stay comparable, the merged `stats` are rescaled globally, the search options of all collections are merged (the larger value wins, the request on top) while scope filters such as `categories` stay per collection (`collection_search_options`), the selection is persisted in `UserQuery.query_options` and in the search options of a chat, and a multi-collection RAG answer is forced into the numbered citation mode; uploads carry per-file metadata — inline `file_metadata` JSON or an uploaded `file_metadata_file` (`FILE_METADATA_MAX_BYTES`), mapped to `Document.category` / `Document.metadata_json` and validated before storage; `sse_lib.SSEClient.upload_files` accepts both forms — and a collection is shared inside its organisation: `POST /api/v1/set_collection_sharing` sets the scope (`private`, `users`, `organisation`) and the non-owner permission (`read` or `write`), `GET /api/v1/organisation_users` lists the colleagues to share with, `GET /api/v1/collections` answers with `owner` / `is_owner` / `can_edit` and a `sharing` summary, a read-only sharee can search and chat but not upload or index, and `sse_lib` gains `SSEClient.list_organisation_users()` / `SSEClient.set_collection_sharing()` |
 | [0.1.8](#018) | Standalone model service (`src/sse_models`) with `POST /v1/embed` / `POST /v1/rerank`, run with `./run.sh models` or `./run-models.sh`: the engine can delegate embedding and reranking to it (`SSE_MODEL_SERVICE_ENABLED`) with a circuit breaker and in-process fallback, or run inference on another machine entirely. Keyword filters in search (`options.keywords` with `keywords_match: "and"` / `"any"`), lexical-only search (`"lexical_only": true` answers from the full-text leg alone, `score_scale: "fts"`), a `POST update_knowledge_quality` endpoint with monotonic per-document upvote/downvote counters, and `model_embedder` / `model_reranker` in `GET collections` |
 | [0.1.7](#017) | Deletion of user chats: `POST delete_chat` (also accepted as `DELETE`, `chat_id` / `chat_ids[]`), `ChatDeletionController`, and `sse_lib.SSEClient.delete_chat` (`endpoints.DELETE_CHAT`). Deleting a collection also removes messages and states of its chats cleanly. Chat history (`GET chats` and `GET get_chat_by_hash`) now serializes messages with `DeepMessageSerializer` (including `state` with RAG responses, answers, and citations) and `collection_name` |
@@ -18,37 +17,6 @@ All notable changes to the Semantic Search Engine are documented in this file.
 | [0.1.0](#010) | Python client library, hybrid search, production deployment tooling, `src/` layout and CI |
 | [0.0.1](#001) | Initial version |
 
-
-## [0.1.11]
-
-### Added
-
-#### `sse_lib`: the paths of a deployment, and the refresh token
-- `sse_lib.Transport(..., endpoints={"chats": "v2/conversations"})` and
-  `sse_lib.SSEClient(..., endpoint_paths={...})` name the path an endpoint is
-  served under.  `Transport.url_for` reads the table first, so an endpoint a
-  deployment moved keeps the name it is called by in the client and only
-  changes its URL; a name the table does not carry — or carries with an empty
-  path — keeps its default name under the prefix of the client, and an
-  absolute URL is still used as it is.
-- Both UIs of [`semantic-search-engine-ui`](https://github.com/radlab-dev-group/semantic-search-engine-ui)
-  read the paths of their API from the `ep` section of their
-  `configs/ui-configuration.json`, which is what lets an administrator point
-  one endpoint somewhere else; each of them carried a subclass of `Transport`
-  to override `url_for`, so the table moved into the library and both UIs
-  dropped their copy.
-- `SSEClient.refresh_token` returns the refresh token the client stores when
-  the answer of `login_with_code` or `refresh_access_token` carries one.  An
-  application which keeps the session of a user stores it next to the token
-  and reads the rotated one back after a refresh; before, it had to reach
-  into `client._refresh_token`.
-
-### Changed
-
-#### The version is written down in one place
-- The root `pyproject.toml` declared `version = "0.1.0"`, which had not moved
-  since the first release while `.version` and `sse_lib.__version__` moved.
-  It now carries the release version (`0.1.11`), so the three agree.
 
 ## [0.1.10]
 
@@ -86,6 +54,26 @@ All notable changes to the Semantic Search Engine are documented in this file.
   description=...)` sends the two texts and re-reads the collection
   (endpoint `UPDATE_COLLECTION`).
 
+#### `sse_lib`: the paths of a deployment, and the refresh token
+- `sse_lib.Transport(..., endpoints={"chats": "v2/conversations"})` and
+  `sse_lib.SSEClient(..., endpoint_paths={...})` name the path an endpoint is
+  served under.  `Transport.url_for` reads the table first, so an endpoint a
+  deployment moved keeps the name it is called by in the client and only
+  changes its URL; a name the table does not carry — or carries with an empty
+  path — keeps its default name under the prefix of the client, and an
+  absolute URL is still used as it is.
+- Both UIs of [`semantic-search-engine-ui`](https://github.com/radlab-dev-group/semantic-search-engine-ui)
+  read the paths of their API from the `ep` section of their
+  `configs/ui-configuration.json`, which is what lets an administrator point
+  one endpoint somewhere else; each of them carried a subclass of `Transport`
+  to override `url_for`, so the table moved into the library and both UIs
+  dropped their copy.
+- `SSEClient.refresh_token` returns the refresh token the client stores when
+  the answer of `login_with_code` or `refresh_access_token` carries one.  An
+  application which keeps the session of a user stores it next to the token
+  and reads the rotated one back after a refresh; before, it had to reach
+  into `client._refresh_token`.
+
 ### Changed
 
 #### What `new_collection` stores and answers
@@ -97,6 +85,11 @@ All notable changes to the Semantic Search Engine are documented in this file.
   `display_name` / `description` remain the human-readable half.
 - `sse_lib`: `SSEClient.create_collection` returns the collection under the
   name the server reported instead of the name it sent.
+
+#### The version is written down in one place
+- The root `pyproject.toml` declared `version = "0.1.0"`, which had not moved
+  since the first release while `.version` and `sse_lib.__version__` moved.
+  It now carries the release version (`0.1.10`), so the three agree.
 
 ## [0.1.9]
 
