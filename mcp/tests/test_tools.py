@@ -345,6 +345,15 @@ def test_list_search_history_of_every_collection(harness) -> None:
     assert "collection_name" not in (harness.last.params or {})
 
 
+def test_a_nonsensical_history_limit_keeps_the_newest(harness) -> None:
+    harness.session.routes["search_history"] = ok(
+        history_body(history_entry(42), history_entry(43))
+    )
+    result = harness.call("list_search_history", {"limit": -1})
+    assert result.structured_content["total"] == 1
+    assert result.structured_content["history"][0]["query_response_id"] == 42
+
+
 def test_get_search(harness) -> None:
     harness.session.routes["get_search_history"] = ok(history_entry())
     result = harness.call("get_search", {"query_response_id": 42})

@@ -79,8 +79,9 @@ def build_server(config: MCPConfig, connection: SSEConnection) -> MCPServer:
 def configure_logging(level: str) -> None:
     """Send the log of the server and of the SDK to stderr.
 
-    ``force`` replaces the handlers the SDK installed in its constructor, so
-    the log line carries the logger name and the timestamp.
+    The ``MCPServer`` constructor installs its own handlers with a plain
+    ``basicConfig``.  ``force`` replaces them, so the log line carries the
+    logger name and the timestamp whichever of the two runs first.
     """
     logging.basicConfig(
         level=getattr(logging, level, logging.INFO),
@@ -172,7 +173,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     connection = SSEConnection(config)
-    # The SDK configures logging in its constructor, so ours comes after it.
     configure_logging(config.log_level)
     for warning in config.warnings:
         logger.warning("%s", warning)

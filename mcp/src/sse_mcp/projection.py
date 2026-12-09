@@ -446,7 +446,9 @@ def project_history(
     """``list_search_history``: recent searches of this account."""
     cap = config.max_history_entries
     if limit is not None:
-        cap = min(int(limit), cap)
+        # A limit of 0 or a negative one is not "none": without the floor it
+        # would slice off the newest entries instead of returning nothing.
+        cap = max(1, min(int(limit), cap))
     kept = list(entries)[:cap]
     projected = [project_history_entry(entry, config) for entry in kept]
     lines = [
