@@ -204,10 +204,14 @@ def hit(
 
 
 def search_body(
-    *hits: dict[str, Any], query_response_id: int = 42, query: str = "q"
+    *hits: dict[str, Any],
+    query_response_id: int = 42,
+    query: str = "q",
+    collection_names: list[str] | None = None,
+    multi_collection_mode: str | None = None,
 ) -> dict:
     """``POST search_with_options``."""
-    return {
+    body: dict[str, Any] = {
         "query_response_id": query_response_id,
         "results": {
             "query": query,
@@ -217,6 +221,11 @@ def search_body(
         },
         "template_prompts": ["prompt"],
     }
+    if collection_names is not None:
+        body["results"]["collection_names"] = list(collection_names)
+    if multi_collection_mode is not None:
+        body["results"]["multi_collection_mode"] = multi_collection_mode
+    return body
 
 
 def answer_body(answer: str = "The answer. ", **overrides: Any) -> dict:

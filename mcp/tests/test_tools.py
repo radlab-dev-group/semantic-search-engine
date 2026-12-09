@@ -149,6 +149,34 @@ def test_search_of_several_collections(harness) -> None:
     assert result.structured_content["collection"] == ["alpha", "beta"]
 
 
+def test_search_reports_the_collections_it_searched(harness) -> None:
+    harness.session.routes["search_with_options"] = ok(
+        search_body(
+            hit(collection_name="alpha"),
+            hit(collection_name="beta"),
+            collection_names=["alpha", "beta"],
+            multi_collection_mode="per_collection",
+        )
+    )
+    result = harness.call(
+        "search",
+        {"query": "q", "collections": ["alpha", "beta"]},
+    )
+    payload = result.structured_content
+    # What the server searched has to be readable back: without it a merged
+    # answer looks like the answer of a single collection.
+    assert payload["collection_names"] == ["alpha", "beta"]
+    assert payload["multi_collection_mode"] == "per_collection"
+    assert "collections: alpha, beta" in result.content[0].text
+
+
+def test_a_single_collection_search_reports_nothing_extra(harness) -> None:
+    harness.session.routes["search_with_options"] = ok(search_body(hit()))
+    result = harness.call("search", {"query": "q", "collection": "alpha"})
+    assert result.structured_content["collection_names"] == []
+    assert result.structured_content["multi_collection_mode"] is None
+
+
 def test_search_falls_back_to_the_default_collection() -> None:
     harness = build_harness(
         routes={"search_with_options": ok(search_body(hit()))},
