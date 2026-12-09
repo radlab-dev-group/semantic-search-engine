@@ -215,6 +215,33 @@ server. Two things to keep in mind:
 - Under a supervisor (`systemd`, `docker run --restart`) it belongs in the
   foreground with `exec`, which is exactly what the script ends with.
 
+### Checking a deployment: `scripts/probe.py`
+
+`--check` says whether the API answers. `scripts/probe.py` says whether a
+**search** answers, which is the other half — the embedder, the lexical leg
+and the fusion can all be down while `healthz` is green:
+
+```bash
+# through the published server: initialize, tools/list, search
+.venv/bin/python scripts/probe.py
+
+# through sse_mcp itself, with no server in between
+.venv/bin/python scripts/probe.py --in-process
+
+# a question and a corpus of your own
+.venv/bin/python scripts/probe.py \
+    --query "zasady pisania zgodnie z tonem marki" \
+    --collection ing_demo_ing_principles_amsterdam --max-results 5
+```
+
+It reads the same environment the server reads (`--mcp` overrides the URL it
+derives from `SSE_MCP_HTTP_*`), searches `SSE_MCP_DEFAULT_COLLECTION` or
+every visible collection when no `--collection` is given, and prints the
+steps and the hits. `--json` answers for a machine. The exit code is `0` when
+every step answered, `1` when a step answered an error and `2` when the server
+did not answer at all — the number of hits is reported, not judged: a corpus
+which holds nothing about the query still proves both legs ran.
+
 ## Registering a client
 
 Every surface takes an explicit `tools` list — use it, because a
