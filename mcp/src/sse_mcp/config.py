@@ -73,6 +73,9 @@ class MCPConfig:
     percentage_rank_mass: float = 40.0
     default_generative_model: str = ""
     verbose: bool = False
+    #: ``ignore_question_lang_detect`` of every search: the language a
+    #: question is written in must not decide which chunks are searched.
+    ignore_question_lang_detect: bool = True
 
     # --- operations ----------------------------------------------------------
     log_level: str = "INFO"
@@ -310,6 +313,9 @@ def load_config(environ: Mapping[str, str] | None = None) -> MCPConfig:
         ),
         default_generative_model=_text(env, "SSE_MCP_DEFAULT_GENERATIVE_MODEL"),
         verbose=_flag(env, "SSE_MCP_VERBOSE", False),
+        ignore_question_lang_detect=_flag(
+            env, "SSE_MCP_IGNORE_QUESTION_LANG_DETECT", True
+        ),
         log_level=log_level,
         instructions=_text(env, "SSE_MCP_INSTRUCTIONS"),
         warnings=tuple(warnings),

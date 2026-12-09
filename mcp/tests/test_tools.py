@@ -192,6 +192,31 @@ def test_search_without_a_collection_and_without_a_default(harness) -> None:
     assert "list_collections" in str(caught.value)
 
 
+def test_search_takes_no_language_from_the_question(harness) -> None:
+    harness.session.routes["search_with_options"] = ok(search_body(hit()))
+    harness.call("search", {"query": "zasady pisania", "collection": "alpha"})
+    # The engine detects the language of the question and would scope both
+    # legs by it, so the search has to ask it to leave the language alone.
+    assert harness.last.json["ignore_question_lang_detect"] is True
+
+
+def test_search_of_several_collections_takes_no_language(harness) -> None:
+    harness.session.routes["search_with_options"] = ok(search_body(hit()))
+    harness.call("search", {"query": "q", "collections": ["alpha", "beta"]})
+    assert harness.last.json["ignore_question_lang_detect"] is True
+
+
+def test_search_can_be_told_to_detect_the_language() -> None:
+    harness = build_harness(
+        routes={"search_with_options": ok(search_body(hit()))},
+        env={"SSE_MCP_IGNORE_QUESTION_LANG_DETECT": "false"},
+    )
+    harness.call("search", {"query": "q", "collection": "alpha"})
+    # sse_lib sends the field only when it is true; absent means the engine
+    # default, which is the detection.
+    assert "ignore_question_lang_detect" not in harness.last.json
+
+
 def test_search_respects_the_allow_list(harness) -> None:
     harness = build_harness(
         routes={"search_with_options": ok(search_body(hit()))},

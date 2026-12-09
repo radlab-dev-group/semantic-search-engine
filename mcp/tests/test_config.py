@@ -38,7 +38,15 @@ def test_defaults() -> None:
     assert config.total_char_budget == 12000
     assert config.percentage_rank_mass == 40.0
     assert config.log_level == "INFO"
+    assert config.ignore_question_lang_detect is True
     assert config.warnings == ()
+
+
+def test_the_question_language_is_left_alone_unless_asked() -> None:
+    config = load_config(
+        env(SSE_MCP_IGNORE_QUESTION_LANG_DETECT="false", SSE_API_TOKEN="t")
+    )
+    assert config.ignore_question_lang_detect is False
 
 
 def test_host_is_required() -> None:

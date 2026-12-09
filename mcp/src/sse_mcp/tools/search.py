@@ -11,6 +11,12 @@ The tuning knobs stay server side on purpose — ``dense_weight``,
 ``default_search_options`` — so only the options below are exposed.  The
 search answers with the ``query_response_id`` of the stored query, which is
 the handle ``generate_answer`` takes.
+
+A search carries no language of its own: the engine detects the language of
+the question and would scope both legs by it — chunks of another language
+drop out, and a database without a ``polish`` text search configuration
+answers the lexical leg with a 500.  ``SSE_MCP_IGNORE_QUESTION_LANG_DETECT``
+(on by default) asks it to leave the language alone.
 """
 
 from __future__ import annotations
@@ -99,7 +105,11 @@ def build(config: MCPConfig, connection: SSEConnection) -> list[ToolSpec]:
             response = connection.call(
                 "search",
                 lambda: connection.client.search(
-                    names, query, options, multi_collection_mode=mode
+                    names,
+                    query,
+                    options,
+                    multi_collection_mode=mode,
+                    ignore_question_lang_detect=config.ignore_question_lang_detect,
                 ),
                 collection=names[0],
             )
@@ -108,7 +118,12 @@ def build(config: MCPConfig, connection: SSEConnection) -> list[ToolSpec]:
             name = resolve_collection(config, collection)
             response = connection.call(
                 "search",
-                lambda: connection.client.search(name, query, options),
+                lambda: connection.client.search(
+                    name,
+                    query,
+                    options,
+                    ignore_question_lang_detect=config.ignore_question_lang_detect,
+                ),
                 collection=name,
             )
             scope = name

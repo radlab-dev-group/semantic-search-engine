@@ -129,6 +129,7 @@ carries the whole table with defaults; the ones worth knowing:
 | `SSE_MCP_USERNAME` / `SSE_MCP_PASSWORD` | – | the account the server logs in with |
 | `SSE_API_LANGUAGE` | `pl` | `lang` of every call |
 | `SSE_API_TIMEOUT` | `60` | seconds; raise it for generation |
+| `SSE_MCP_IGNORE_QUESTION_LANG_DETECT` | `true` | a search sends no language of its own, so the engine does not scope both legs by the language the question is written in; `false` hands it back to the engine |
 | `SSE_MCP_TRANSPORT` | `stdio` | `stdio`, `http` (alias of `streamable-http`) |
 | `SSE_MCP_HTTP_HOST` / `_PORT` / `_PATH` | `127.0.0.1` / `8272` / `/mcp` | bind of the HTTP transport |
 | `SSE_MCP_DEFAULT_COLLECTION` | – | collection used when a call omits it |
