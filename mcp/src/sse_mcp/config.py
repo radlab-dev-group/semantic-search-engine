@@ -2,35 +2,32 @@
 config.py
 ---------
 
-Configuration of the MCP server, read from the environment once at startup.
+Configuration of the MCP server, read and validated once at startup.
 
-``sse_lib`` knows ``SSE_API_HOST``, ``SSE_API_PREFIX``, ``SSE_API_TOKEN``,
-``SSE_API_LANGUAGE`` and ``SSE_API_TIMEOUT``; this module reads the same names
-(and hands them to the client explicitly, so the values are validated before
-anything is sent) together with every ``SSE_MCP_*`` knob.  All of the
-validation lives here: a bad value fails with one sentence naming the
-offending variable instead of a traceback on the first tool call.
+Command-line overrides are merged into the environment *before*
+:func:`load_config`, so an override cannot bypass a range check or an HTTP
+security rule.  No secret is included in :meth:`MCPConfig.describe`.
 """
 
 from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
-from typing import Mapping
+from typing import Final, Literal, Mapping
+from urllib.parse import urlsplit
 
-#: Name the server reports over MCP and the one every log line carries.
 SERVER_NAME = "sse"
 
-#: The two transports and the aliases a client configuration may use.
-STDIO = "stdio"
-STREAMABLE_HTTP = "streamable-http"
+STDIO: Final[Literal["stdio"]] = "stdio"
+STREAMABLE_HTTP: Final[Literal["streamable-http"]] = "streamable-http"
 TRANSPORTS = {
     "stdio": STDIO,
     "http": STREAMABLE_HTTP,
     "streamable-http": STREAMABLE_HTTP,
 }
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+MIN_AUTH_TOKEN_CHARS = 32
 
-#: ``sse_api.core.constants.AVAILABLE_LANGUAGES``.
 AVAILABLE_LANGUAGES = ("pl", "en")
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
 TRUE_VALUES = ("1", "true", "yes", "on")
@@ -45,7 +42,7 @@ class MCPConfigError(ValueError):
 class MCPConfig:
     """Everything the server reads, resolved once."""
 
-    # --- the SSE API (the names sse_lib reads itself) ------------------------
+    # --- the SSE API ---------------------------------------------------------
     api_host: str
     api_prefix: str = "api"
     api_token: str = ""
@@ -58,24 +55,33 @@ class MCPConfig:
     http_host: str = "127.0.0.1"
     http_port: int = 8272
     http_path: str = "/mcp"
+    http_public_url: str = ""
 
-    # --- credentials ---------------------------------------------------------
+    # --- credentials of the upstream API ------------------------------------
     username: str = ""
     password: str = ""
+
+    # --- authentication of MCP clients --------------------------------------
+    auth_token: str = ""
+    auth_passthrough: bool = False
+    allow_unauthenticated_http: bool = False
+    allow_shared_history: bool = False
 
     # --- what the tools expose ----------------------------------------------
     default_collection: str = ""
     allow_collections: tuple[str, ...] = ()
     max_results: int = 8
     max_chars_per_hit: int = 1200
+    max_document_chars: int = 8000
     total_char_budget: int = 12000
     max_history_entries: int = 20
     percentage_rank_mass: float = 40.0
     default_generative_model: str = ""
     verbose: bool = False
-    #: ``ignore_question_lang_detect`` of every search: the language a
-    #: question is written in must not decide which chunks are searched.
-    ignore_question_lang_detect: bool = True
+    #: Compatibility switch for pre-0.1.10 engines.  Current engines use the
+    #: detected question language only for the PostgreSQL FTS configuration,
+    #: never as a filter on the language of indexed chunks.
+    ignore_question_lang_detect: bool = False
 
     # --- operations ----------------------------------------------------------
     log_level: str = "INFO"
@@ -84,17 +90,16 @@ class MCPConfig:
 
     @property
     def has_token(self) -> bool:
-        """Whether a static token was configured."""
         return bool(self.api_token)
 
     @property
     def has_credentials(self) -> bool:
-        """Whether a username and a password were configured."""
         return bool(self.username and self.password)
 
     @property
     def credential_source(self) -> str:
-        """``"token"`` or ``"username/password"`` — for the startup log."""
+        if self.auth_passthrough:
+            return "client bearer token"
         if self.has_token:
             return "token"
         if self.has_credentials:
@@ -103,34 +108,65 @@ class MCPConfig:
 
     @property
     def is_http(self) -> bool:
-        """Whether the server publishes instead of speaking over stdio."""
         return self.transport == STREAMABLE_HTTP
 
+    @property
+    def is_loopback_http(self) -> bool:
+        return self.http_host.strip("[]").lower() in LOOPBACK_HOSTS
+
+    @property
+    def http_auth_enabled(self) -> bool:
+        return self.is_http and bool(self.auth_token or self.auth_passthrough)
+
+    @property
+    def http_auth_mode(self) -> str:
+        if not self.is_http:
+            return "stdio"
+        if self.auth_passthrough:
+            return "passthrough"
+        if self.auth_token:
+            return "static-token"
+        if self.allow_unauthenticated_http:
+            return "external-proxy"
+        return "none"
+
+    @property
+    def history_tools_enabled(self) -> bool:
+        """Whether callers have an isolated upstream identity for stored IDs."""
+        return not self.is_http or self.auth_passthrough or self.allow_shared_history
+
+    @property
+    def public_url(self) -> str:
+        """External resource URL, or the local URL of a loopback server."""
+        if self.http_public_url:
+            return self.http_public_url
+        host = self.http_host
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        return f"http://{host}:{self.http_port}{self.http_path}"
+
     def cap_results(self, requested: int | None) -> int:
-        """``max_results`` of one call, capped by ``SSE_MCP_MAX_RESULTS``."""
         if requested is None:
             return self.max_results
         return max(1, min(int(requested), self.max_results))
 
     def collection_allowed(self, name: str) -> bool:
-        """Whether ``name`` passes ``SSE_MCP_ALLOW_COLLECTIONS``."""
         if not self.allow_collections:
             return True
         return name in self.allow_collections
 
     def describe(self) -> str:
-        """One line for the startup log: no token, no password."""
+        """One line for the startup log: no token and no password."""
         return (
             f"host={self.api_host} prefix={self.api_prefix} "
             f"language={self.api_language} timeout={self.api_timeout:g}s "
             f"credentials={self.credential_source} transport={self.transport} "
-            f"max_results={self.max_results}"
+            f"http_auth={self.http_auth_mode} max_results={self.max_results}"
         )
 
 
 # --- environment helpers -----------------------------------------------------
 def _text(env: Mapping[str, str], name: str, default: str = "") -> str:
-    """Stripped text of a variable, ``default`` when it is unset or blank."""
     value = env.get(name)
     if value is None or not str(value).strip():
         return default
@@ -146,7 +182,6 @@ def _number(
     maximum: float,
     whole: bool = False,
 ) -> float:
-    """A number inside ``[minimum, maximum]``, or an error naming the variable."""
     raw = _text(env, name)
     if not raw:
         return default
@@ -164,7 +199,6 @@ def _number(
 
 
 def _flag(env: Mapping[str, str], name: str, default: bool) -> bool:
-    """A boolean variable, accepting ``1/0``, ``true/false``, ``yes/no``, on/off."""
     raw = _text(env, name).lower()
     if not raw:
         return default
@@ -178,7 +212,6 @@ def _flag(env: Mapping[str, str], name: str, default: bool) -> bool:
 
 
 def _csv(value: str) -> tuple[str, ...]:
-    """A comma-separated list, deduplicated, blanks dropped, order kept."""
     names: list[str] = []
     for entry in str(value or "").split(","):
         name = entry.strip()
@@ -187,15 +220,36 @@ def _csv(value: str) -> tuple[str, ...]:
     return tuple(names)
 
 
-def load_config(environ: Mapping[str, str] | None = None) -> MCPConfig:
-    """Read and validate the configuration.
+def _http_url(raw: str, name: str) -> str:
+    """Validate an HTTP(S) URL without credentials, query or fragment."""
+    try:
+        parts = urlsplit(raw)
+        # `port` is parsed lazily by urllib; force its range/syntax check.
+        _ = parts.port
+    except ValueError as exc:
+        raise MCPConfigError(f"{name} is not a valid HTTP(S) URL: {exc}") from exc
+    if (
+        parts.scheme not in ("http", "https")
+        or not parts.netloc
+        or not parts.hostname
+        or parts.username is not None
+        or parts.password is not None
+        or parts.query
+        or parts.fragment
+        or any(
+            character.isspace() or ord(character) < 32 or ord(character) == 127
+            for character in raw
+        )
+    ):
+        raise MCPConfigError(
+            f"{name} has to be an http(s) URL without credentials, whitespace, "
+            f"controls, query or fragment, got {raw!r}"
+        )
+    return raw.rstrip("/") if not parts.path else raw
 
-    ``environ`` defaults to :data:`os.environ`; tests pass a mapping.  Raises
-    :class:`MCPConfigError` with the offending variable named.  Missing
-    credentials are fatal for the HTTP transport (a published server nobody can
-    authenticate against is worse than a crash) and a warning for stdio, where
-    the first tool call reports the 401 instead.
-    """
+
+def load_config(environ: Mapping[str, str] | None = None) -> MCPConfig:
+    """Read and validate the complete configuration, failing closed."""
     env = os.environ if environ is None else environ
     warnings: list[str] = []
 
@@ -206,18 +260,15 @@ def load_config(environ: Mapping[str, str] | None = None) -> MCPConfig:
             "(http://localhost:8271 in development, http://api:8000 inside "
             "compose, https://<host> behind nginx)"
         )
-
     api_prefix = _text(env, "SSE_API_PREFIX", "api").strip("/")
     if not api_prefix:
         raise MCPConfigError("SSE_API_PREFIX cannot be empty")
-
     api_language = _text(env, "SSE_API_LANGUAGE", "pl").lower()
     if api_language not in AVAILABLE_LANGUAGES:
         raise MCPConfigError(
             f"SSE_API_LANGUAGE has to be one of {list(AVAILABLE_LANGUAGES)}, "
             f"got {api_language!r}"
         )
-
     api_timeout = _number(env, "SSE_API_TIMEOUT", 60.0, minimum=0.1, maximum=3600.0)
     api_verify = _flag(env, "SSE_API_VERIFY", True)
 
@@ -228,26 +279,99 @@ def load_config(environ: Mapping[str, str] | None = None) -> MCPConfig:
             f"SSE_MCP_TRANSPORT has to be one of {sorted(TRANSPORTS)}, "
             f"got {transport_raw!r}"
         )
-
+    is_http = transport == STREAMABLE_HTTP
     http_host = _text(env, "SSE_MCP_HTTP_HOST", "127.0.0.1")
-    if not http_host:
-        raise MCPConfigError("SSE_MCP_HTTP_HOST cannot be empty")
     http_port = int(
         _number(
             env, "SSE_MCP_HTTP_PORT", 8272.0, minimum=1, maximum=65535, whole=True
         )
     )
     http_path = "/" + _text(env, "SSE_MCP_HTTP_PATH", "/mcp").strip("/")
+    http_public_url = _text(env, "SSE_MCP_PUBLIC_URL")
+    if http_public_url:
+        http_public_url = _http_url(http_public_url, "SSE_MCP_PUBLIC_URL")
 
     api_token = _text(env, "SSE_API_TOKEN")
     username = _text(env, "SSE_MCP_USERNAME")
     password = _text(env, "SSE_MCP_PASSWORD")
-    if not api_token and not (username and password):
-        message = (
-            "no credentials: set SSE_API_TOKEN, or both SSE_MCP_USERNAME and "
-            "SSE_MCP_PASSWORD"
+    auth_token = _text(env, "SSE_MCP_AUTH_TOKEN")
+    auth_passthrough = _flag(env, "SSE_MCP_PASSTHROUGH_AUTH", False)
+    allow_unauthenticated = _flag(env, "SSE_MCP_ALLOW_UNAUTHENTICATED_HTTP", False)
+    allow_shared_history = _flag(env, "SSE_MCP_ALLOW_SHARED_HISTORY", False)
+
+    if auth_token and len(auth_token) < MIN_AUTH_TOKEN_CHARS:
+        raise MCPConfigError(
+            f"SSE_MCP_AUTH_TOKEN needs at least {MIN_AUTH_TOKEN_CHARS} "
+            "characters; generate one with `openssl rand -hex 32`"
         )
-        if transport == STREAMABLE_HTTP:
+    if auth_token and auth_passthrough:
+        raise MCPConfigError(
+            "set only one of SSE_MCP_AUTH_TOKEN and SSE_MCP_PASSTHROUGH_AUTH"
+        )
+    if allow_unauthenticated and (auth_token or auth_passthrough):
+        raise MCPConfigError(
+            "SSE_MCP_ALLOW_UNAUTHENTICATED_HTTP conflicts with MCP bearer auth"
+        )
+    if not is_http and auth_passthrough:
+        raise MCPConfigError("SSE_MCP_PASSTHROUGH_AUTH requires HTTP transport")
+    if not is_http and auth_token:
+        warnings.append("SSE_MCP_AUTH_TOKEN is ignored over stdio")
+    if auth_passthrough and (api_token or username or password):
+        raise MCPConfigError(
+            "SSE_MCP_PASSTHROUGH_AUTH uses each client's token: leave "
+            "SSE_API_TOKEN, SSE_MCP_USERNAME and SSE_MCP_PASSWORD unset"
+        )
+
+    is_loopback = http_host.strip("[]").lower() in LOOPBACK_HOSTS
+    if (
+        is_http
+        and not is_loopback
+        and not allow_unauthenticated
+        and not (auth_token or auth_passthrough)
+    ):
+        raise MCPConfigError(
+            f"SSE_MCP_HTTP_HOST={http_host!r} publishes an unauthenticated "
+            "server: set SSE_MCP_AUTH_TOKEN, enable "
+            "SSE_MCP_PASSTHROUGH_AUTH, or explicitly set "
+            "SSE_MCP_ALLOW_UNAUTHENTICATED_HTTP=true only behind an "
+            "authenticating proxy/firewall"
+        )
+    if is_http and not is_loopback and (auth_token or auth_passthrough):
+        if not http_public_url:
+            raise MCPConfigError(
+                "SSE_MCP_PUBLIC_URL is required for authenticated HTTP on a "
+                "non-loopback bind, e.g. https://sse.example.com/mcp"
+            )
+        if urlsplit(http_public_url).scheme != "https":
+            raise MCPConfigError(
+                "SSE_MCP_PUBLIC_URL must use https:// for authenticated HTTP "
+                "on a non-loopback bind; plain HTTP would expose bearer tokens"
+            )
+    if is_http and allow_unauthenticated and not is_loopback:
+        warnings.append(
+            "HTTP client authentication is delegated entirely to the "
+            "reverse proxy/firewall (SSE_MCP_ALLOW_UNAUTHENTICATED_HTTP=true)"
+        )
+    if is_http and not auth_passthrough:
+        if allow_shared_history:
+            warnings.append(
+                "shared-account HTTP exposes one common search history and "
+                "stored query ids to every caller"
+            )
+        else:
+            warnings.append(
+                "shared-account HTTP disables list_search_history, get_search "
+                "and generate_answer; use SSE_MCP_PASSTHROUGH_AUTH=true for "
+                "per-user history/RAG or explicitly opt in with "
+                "SSE_MCP_ALLOW_SHARED_HISTORY=true"
+            )
+
+    if not auth_passthrough and not api_token and not (username and password):
+        message = (
+            "no SSE API credentials: set SSE_API_TOKEN, or both "
+            "SSE_MCP_USERNAME and SSE_MCP_PASSWORD"
+        )
+        if is_http:
             raise MCPConfigError(f"SSE_MCP_TRANSPORT=http and {message}")
         warnings.append(f"{message} — the first tool call will answer 401")
 
@@ -256,6 +380,17 @@ def load_config(environ: Mapping[str, str] | None = None) -> MCPConfig:
         raise MCPConfigError(
             f"SSE_MCP_LOG_LEVEL has to be one of {list(LOG_LEVELS)}, "
             f"got {log_level!r}"
+        )
+    allow_collections = _csv(_text(env, "SSE_MCP_ALLOW_COLLECTIONS"))
+    default_collection = _text(env, "SSE_MCP_DEFAULT_COLLECTION")
+    if (
+        default_collection
+        and allow_collections
+        and default_collection not in allow_collections
+    ):
+        raise MCPConfigError(
+            "SSE_MCP_DEFAULT_COLLECTION must be named by "
+            "SSE_MCP_ALLOW_COLLECTIONS"
         )
 
     return MCPConfig(
@@ -269,10 +404,15 @@ def load_config(environ: Mapping[str, str] | None = None) -> MCPConfig:
         http_host=http_host,
         http_port=http_port,
         http_path=http_path,
+        http_public_url=http_public_url,
         username=username,
         password=password,
-        default_collection=_text(env, "SSE_MCP_DEFAULT_COLLECTION"),
-        allow_collections=_csv(_text(env, "SSE_MCP_ALLOW_COLLECTIONS")),
+        auth_token=auth_token,
+        auth_passthrough=auth_passthrough,
+        allow_unauthenticated_http=allow_unauthenticated,
+        allow_shared_history=allow_shared_history,
+        default_collection=default_collection,
+        allow_collections=allow_collections,
         max_results=int(
             _number(
                 env, "SSE_MCP_MAX_RESULTS", 8.0, minimum=1, maximum=100, whole=True
@@ -283,8 +423,18 @@ def load_config(environ: Mapping[str, str] | None = None) -> MCPConfig:
                 env,
                 "SSE_MCP_MAX_CHARS_PER_HIT",
                 1200.0,
-                minimum=0,
+                minimum=32,
                 maximum=100000,
+                whole=True,
+            )
+        ),
+        max_document_chars=int(
+            _number(
+                env,
+                "SSE_MCP_MAX_DOCUMENT_CHARS",
+                8000.0,
+                minimum=100,
+                maximum=1000000,
                 whole=True,
             )
         ),
@@ -314,7 +464,7 @@ def load_config(environ: Mapping[str, str] | None = None) -> MCPConfig:
         default_generative_model=_text(env, "SSE_MCP_DEFAULT_GENERATIVE_MODEL"),
         verbose=_flag(env, "SSE_MCP_VERBOSE", False),
         ignore_question_lang_detect=_flag(
-            env, "SSE_MCP_IGNORE_QUESTION_LANG_DETECT", True
+            env, "SSE_MCP_IGNORE_QUESTION_LANG_DETECT", False
         ),
         log_level=log_level,
         instructions=_text(env, "SSE_MCP_INSTRUCTIONS"),

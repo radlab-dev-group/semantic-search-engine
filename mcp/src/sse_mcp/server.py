@@ -2,12 +2,8 @@
 server.py
 ---------
 
-Entry point: the server, the transport and the log.
-
-``python -m sse_mcp`` speaks stdio, which is what a client spawns; ``sse-mcp
---transport http`` publishes the streamable-HTTP endpoint instead.  Logs go to
-**stderr only** — over stdio, stdout is the JSON-RPC channel and one stray
-print breaks the session.
+Entry point, transport and logging.  Logs go to **stderr only**, because stdout
+is the JSON-RPC channel over stdio.
 """
 
 from __future__ import annotations
@@ -15,14 +11,15 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
-from dataclasses import replace
-from typing import Sequence
+from typing import Mapping, Sequence
 
 from mcp.server.mcpserver import MCPServer
 
 from . import __version__
-from .client import SSEConnection
+from .auth import auth_settings, token_verifier
+from .client import ConnectionLike, ConnectionProvider, SSEConnection
 from .config import (
     LOG_LEVELS,
     MCPConfig,
@@ -36,8 +33,6 @@ from .tools import register_all
 
 logger = logging.getLogger("sse_mcp")
 
-#: Handed to the client as the server instructions when the environment does
-# not carry its own.  It is the only place the model is told the order of work.
 DEFAULT_INSTRUCTIONS = """\
 Semantic Search Engine: hybrid search over indexed documents, and answers
 generated from what the search finds.
@@ -47,42 +42,76 @@ Order of work:
    is visible at all.
 2. `search` with the `name` of a collection (not its display name). Keep the
    `query_response_id` of the answer.
-3. `get_document_content` with a hit's `text_id` to read more around one hit;
-   follow `next_page` while `truncated` is set.
+3. `get_document_content` with a hit's technical `collection_name` and
+   `text_id`; while `next_cursor` is set, call it again with only `cursor`.
 4. `generate_answer` with that `query_response_id` for an answer with numbered
    citations.
 
-- `rewrite_query` turns a follow-up question into a standalone search first.
+- `rewrite_query` turns a follow-up question plus `{user, assistant}` history
+  turns into a standalone search query first.
 - `list_search_history` / `get_search` re-read a stored search instead of
-  paying for it again.
+  paying for it again; `hit_offset` pages its hits.
 - Nothing here writes to the index: no upload, no indexing, no deletion.
+  `search` and `generate_answer` do write to the account's search history.
+"""
+
+SHARED_HTTP_INSTRUCTIONS = """\
+Semantic Search Engine: hybrid search and document reading over indexed
+collections. This HTTP deployment uses one shared upstream account.
+
+Order of work:
+1. `list_collections` when no collection was named — and `whoami` when nothing
+   is visible at all.
+2. `search` with the technical `name` of a collection.
+3. `get_document_content` with a hit's `collection_name` and `text_id`; follow
+   `next_cursor` by calling the tool with only `cursor`.
+4. `rewrite_query` accepts chronological `{user, assistant}` turns before a
+   follow-up search.
+
+Stored-search reads and answer generation are disabled on a shared account so
+one caller cannot read another caller's history. Nothing writes to the index.
 """
 
 
-def build_server(config: MCPConfig, connection: SSEConnection) -> MCPServer:
-    """A server with every read tool registered."""
-    server: MCPServer = MCPServer(
+def _instructions(config: MCPConfig) -> str:
+    if config.instructions:
+        return config.instructions
+    return (
+        DEFAULT_INSTRUCTIONS
+        if config.history_tools_enabled
+        else SHARED_HTTP_INSTRUCTIONS
+    )
+
+
+def build_server(
+    config: MCPConfig,
+    connection: SSEConnection | ConnectionProvider,
+) -> MCPServer:
+    """Build the SDK server, its tools and (over HTTP) its bearer auth."""
+    connections = (
+        connection
+        if isinstance(connection, ConnectionProvider)
+        else ConnectionProvider(config, connection)
+    )
+    server = MCPServer(
         name=SERVER_NAME,
         title="Semantic Search Engine",
         description=(
-            "Read-only search, document reading and RAG answers over the "
-            "collections of a Semantic Search Engine deployment"
+            "Search, document reading and RAG answers over the collections "
+            "of a Semantic Search Engine deployment"
         ),
-        instructions=config.instructions or DEFAULT_INSTRUCTIONS,
+        instructions=_instructions(config),
         version=__version__,
         log_level=config.log_level,  # type: ignore[arg-type]
+        token_verifier=token_verifier(config, connections),
+        auth=auth_settings(config),
     )
-    register_all(server, config, connection)
+    register_all(server, config, connections)
     return server
 
 
 def configure_logging(level: str) -> None:
-    """Send the log of the server and of the SDK to stderr.
-
-    The ``MCPServer`` constructor installs its own handlers with a plain
-    ``basicConfig``.  ``force`` replaces them, so the log line carries the
-    logger name and the timestamp whichever of the two runs first.
-    """
+    """Send the server and SDK logs to stderr, including on stdio."""
     logging.basicConfig(
         level=getattr(logging, level, logging.INFO),
         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
@@ -91,37 +120,46 @@ def configure_logging(level: str) -> None:
     )
 
 
-def _override(config: MCPConfig, args: argparse.Namespace) -> MCPConfig:
-    """Apply the command line over the environment."""
-    changes: dict[str, object] = {}
-    if args.transport:
-        changes["transport"] = STREAMABLE_HTTP if args.transport == "http" else STDIO
-    if args.host:
-        changes["http_host"] = args.host
-    if args.port:
-        changes["http_port"] = args.port
-    if args.path:
-        changes["http_path"] = "/" + args.path.strip("/")
-    if args.log_level:
-        changes["log_level"] = args.log_level.upper()
-    return replace(config, **changes) if changes else config
+def _config_from_args(
+    args: argparse.Namespace, environ: Mapping[str, str] | None = None
+) -> MCPConfig:
+    """Merge CLI values into the environment before any validation runs."""
+    env = dict(os.environ if environ is None else environ)
+    overrides = {
+        "transport": "SSE_MCP_TRANSPORT",
+        "host": "SSE_MCP_HTTP_HOST",
+        "port": "SSE_MCP_HTTP_PORT",
+        "path": "SSE_MCP_HTTP_PATH",
+        "log_level": "SSE_MCP_LOG_LEVEL",
+    }
+    for argument, variable in overrides.items():
+        value = getattr(args, argument)
+        if value is not None:
+            env[variable] = str(value)
+    return load_config(env)
 
 
-def _check(connection: SSEConnection) -> int:
-    """Probe the deployment once and report; ``sse-mcp --check``."""
+def _check(connection: ConnectionLike) -> int:
+    """Probe the deployment once; report an error instead of a traceback."""
     try:
         health = connection.health()
-    except Exception as exc:  # noqa: BLE001 - reported, not raised
-        print(f"healthz: FAILED — {exc}", file=sys.stderr)
+        collections = connection.call(
+            "list_collections", connection.client.list_collections
+        )
+    except Exception as exc:  # noqa: BLE001 - CLI boundary, no traceback
+        print(f"sse-mcp --check: FAILED — {exc}", file=sys.stderr)
         return 1
-    collections = connection.call(
-        "list_collections", connection.client.list_collections
-    )
+    visible = [
+        item.name
+        for item in collections
+        if connection.config.collection_allowed(item.name)
+    ]
     print(
         json.dumps(
             {
                 "health": health,
-                "visible_collections": [item.name for item in collections],
+                "visible_collections": visible,
+                "filtered_by_allowlist": bool(connection.config.allow_collections),
             },
             ensure_ascii=False,
             indent=2,
@@ -134,9 +172,8 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="sse-mcp",
         description=(
-            "Read-only Model Context Protocol server of a Semantic Search "
-            "Engine deployment. Everything is configurable through the "
-            "environment; see the README for the table of variables."
+            "Model Context Protocol server of a Semantic Search Engine "
+            "deployment. See README.md for all environment variables."
         ),
     )
     parser.add_argument(
@@ -155,7 +192,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--check",
         action="store_true",
-        help="log in, probe /api/healthz and list the collections, then exit",
+        help="log in, probe healthz and list allowed collections, then exit",
     )
     parser.add_argument(
         "--version", action="version", version=f"sse-mcp {__version__}"
@@ -164,34 +201,60 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run the server; returns the exit code."""
+    """Run the server and return a process exit code."""
     args = _parser().parse_args(argv)
     try:
-        config = _override(load_config(), args)
+        config = _config_from_args(args)
     except MCPConfigError as exc:
         print(f"sse-mcp: {exc}", file=sys.stderr)
         return 2
 
-    connection = SSEConnection(config)
+    if args.check and config.auth_passthrough:
+        print(
+            "sse-mcp --check: passthrough mode has no server credential; "
+            "probe /healthz directly and validate a caller token through MCP",
+            file=sys.stderr,
+        )
+        return 2
+
+    try:
+        default_connection = (
+            None if config.auth_passthrough else SSEConnection(config)
+        )
+        connections = ConnectionProvider(config, default_connection)
+    except Exception as exc:  # noqa: BLE001 - startup errors stay readable
+        print(
+            f"sse-mcp: could not initialise the upstream client: {exc}",
+            file=sys.stderr,
+        )
+        return 2
     configure_logging(config.log_level)
     for warning in config.warnings:
         logger.warning("%s", warning)
 
     if args.check:
         try:
-            return _check(connection)
+            if default_connection is None:  # narrowed above, for type checkers
+                return 2
+            return _check(default_connection)
         finally:
-            connection.close()
+            connections.close()
 
-    server = build_server(config, connection)
+    try:
+        server = build_server(config, connections)
+    except Exception as exc:  # noqa: BLE001 - startup errors must stay readable
+        connections.close()
+        print(f"sse-mcp: could not initialise the server: {exc}", file=sys.stderr)
+        return 2
     logger.info("sse-mcp %s: %s", __version__, config.describe())
     try:
         if config.is_http:
             logger.info(
-                "listening on http://%s:%d%s",
+                "listening on http://%s:%d%s (auth=%s)",
                 config.http_host,
                 config.http_port,
                 config.http_path,
+                config.http_auth_mode,
             )
             server.run(
                 STREAMABLE_HTTP,
@@ -204,5 +267,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except KeyboardInterrupt:  # pragma: no cover - a client which goes away
         pass
     finally:
-        connection.close()
+        connections.close()
     return 0
+
+
+if __name__ == "__main__":  # also supports `python -m sse_mcp.server`
+    raise SystemExit(main())
