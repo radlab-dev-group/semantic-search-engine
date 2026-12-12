@@ -2,31 +2,62 @@
 tools/metadata.py
 -----------------
 
-What the deployment is configured with: the metadata a search can be filtered
-by, the question templates of an organisation, and the embedders and rerankers
-behind the index.
-
-These four answers are the deployment's own configuration, not the corpus, so
-they go out as the JSON the API returned — cut to the character budget like
-every other answer.
+Deployment metadata.  ``filter_options`` and ``question_templates`` can carry
+collection-derived values, so an active allowlist rebuilds/filter them rather
+than forwarding organisation-wide data verbatim.
 """
 
 from __future__ import annotations
 
-from ..client import SSEConnection
+from functools import partial
+from typing import Any
+
+from ..client import ConnectionLike
 from ..config import MCPConfig
 from ..projection import ToolResult, project_mapping
+from .scope import filter_templates
 from .spec import ToolSpec
 
 
-def build(config: MCPConfig, connection: SSEConnection) -> list[ToolSpec]:
-    """The configuration reads of the server."""
-
+def build(config: MCPConfig, connection: ConnectionLike) -> list[ToolSpec]:
     def list_filter_options() -> ToolResult:
-        """Metadata used to build filter drop-downs."""
+        """Metadata used to build filter drop-downs, within the allowlist."""
         options = connection.call(
             "list_filter_options", connection.client.list_filter_options
         )
+        if config.allow_collections:
+            collections = connection.call(
+                "list_collections", connection.client.list_collections
+            )
+            names = [
+                item.name
+                for item in collections
+                if config.collection_allowed(item.name)
+            ]
+            categories: set[str] = set()
+            for name in names:
+                values = connection.call(
+                    "list_categories",
+                    partial(connection.client.list_categories, name),
+                    collection=name,
+                )
+                categories.update(
+                    str(value).strip()
+                    for value in values
+                    if str(value or "").strip()
+                )
+            # Only these fields are part of the endpoint contract.  Unknown
+            # future organisation-wide fields are denied by default.
+            scoped: dict[str, Any] = {
+                "templates": filter_templates(
+                    config, dict(options.get("templates") or {})
+                ),
+                "urls": [],
+                "categories": sorted(categories),
+                "chunking_defaults": options.get("chunking_defaults") or {},
+                "filtered_by_allowlist": True,
+            }
+            options = scoped
         return project_mapping(
             options,
             "Metadata fields a search can be filtered by",
@@ -34,12 +65,12 @@ def build(config: MCPConfig, connection: SSEConnection) -> list[ToolSpec]:
         )
 
     def list_question_templates() -> ToolResult:
-        """Question templates grouped by their collection."""
+        """Allowed question templates grouped by template collection."""
         templates = connection.call(
             "list_question_templates", connection.client.list_question_templates
         )
         return project_mapping(
-            templates,
+            filter_templates(config, templates),
             "Question templates, grouped by template collection",
             max_chars=config.total_char_budget,
         )
@@ -53,6 +84,7 @@ def build(config: MCPConfig, connection: SSEConnection) -> list[ToolSpec]:
             {"embedders": embedders},
             "Embedders behind the index (`max_model_length` is the ceiling of "
             "one chunk, in tokens)",
+            max_chars=config.total_char_budget,
         )
 
     def list_rerankers() -> ToolResult:
@@ -63,6 +95,7 @@ def build(config: MCPConfig, connection: SSEConnection) -> list[ToolSpec]:
         return project_mapping(
             {"rerankers": rerankers},
             "Rerankers (`max_model_length` is shared by the query + text pair)",
+            max_chars=config.total_char_budget,
         )
 
     return [
@@ -70,10 +103,10 @@ def build(config: MCPConfig, connection: SSEConnection) -> list[ToolSpec]:
             name="list_filter_options",
             title="List filter options",
             description=(
-                "The metadata fields and their values which a deployment "
-                "indexes, i.e. what a search can be filtered by. Call it before "
-                "building a filter, so the field and value names are the ones "
-                "the server knows."
+                "Metadata fields and values a search can filter by, limited "
+                "to allowed collections when SSE_MCP_ALLOW_COLLECTIONS is "
+                "set. Call it before building a filter so names match the "
+                "server."
             ),
             fn=list_filter_options,
         ),
@@ -81,9 +114,9 @@ def build(config: MCPConfig, connection: SSEConnection) -> list[ToolSpec]:
             name="list_question_templates",
             title="List question templates",
             description=(
-                "Question templates of the organisation, grouped by the "
-                "template collection they belong to. Useful as ready-made "
-                "questions for `search`."
+                "Allowed question templates of the organisation, grouped by "
+                "template collection. Useful as ready-made questions for "
+                "`search`."
             ),
             fn=list_question_templates,
         ),
@@ -92,8 +125,8 @@ def build(config: MCPConfig, connection: SSEConnection) -> list[ToolSpec]:
             title="List embedders",
             description=(
                 "Embedders configured on the server, with `vector_size` and "
-                "`max_model_length` — the largest single input, in tokens, of "
-                "each of them."
+                "`max_model_length` — the largest single input, in tokens, "
+                "of each of them."
             ),
             fn=list_embedders,
         ),
@@ -102,8 +135,8 @@ def build(config: MCPConfig, connection: SSEConnection) -> list[ToolSpec]:
             title="List rerankers",
             description=(
                 "Rerankers configured on the server with their input limit. "
-                "The limit is shared by the query and the text pair, so a "
-                "chunk which fits the embedder may still be truncated here."
+                "The limit is shared by query and text, so a chunk fitting "
+                "the embedder may still be truncated here."
             ),
             fn=list_rerankers,
         ),

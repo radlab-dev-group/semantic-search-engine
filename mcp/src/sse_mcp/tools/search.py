@@ -2,35 +2,78 @@
 tools/search.py
 ---------------
 
-The two tools which produce text: the search itself and the rewrite of a
-question into a retrieval query.
+Hybrid search (which persists a history row) and conversational query rewrite
+(which invokes an LLM but stores neither a search nor a chat).
 
-The tuning knobs stay server side on purpose — ``dense_weight``,
-``lexical_weight``, ``rrf_k``, ``metadata_filter_groups`` and
-``max_chunks_per_document`` are merged in from the collection's
-``default_search_options`` — so only the options below are exposed.  The
-search answers with the ``query_response_id`` of the stored query, which is
-the handle ``generate_answer`` takes.
-
-A search carries no language of its own: the engine detects the language of
-the question and would scope both legs by it — chunks of another language
-drop out, and a database without a ``polish`` text search configuration
-answers the lexical leg with a 500.  ``SSE_MCP_IGNORE_QUESTION_LANG_DETECT``
-(on by default) asks it to leave the language alone.
+Question-language detection is enabled by default: current engines use it for
+PostgreSQL FTS stemming/stop words only, not to filter out chunks in another
+language.  ``SSE_MCP_IGNORE_QUESTION_LANG_DETECT=true`` remains an escape hatch
+for older engines.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
+from pydantic import BaseModel, ConfigDict
 from sse_lib.options import DEFAULT_MULTI_COLLECTION_MODE
 
-from ..client import SSEConnection
+from ..client import ConnectionLike
 from ..config import MCPConfig
 from ..errors import tool_error
 from ..projection import ToolResult, project_rewritten_query, project_search
 from .scope import resolve_collection, resolve_collections
 from .spec import ToolSpec
+
+MAX_REWRITE_TURNS = 12
+MAX_REWRITE_TURN_CHARS = 4000
+MAX_REWRITE_HISTORY_CHARS = 16000
+
+
+class ConversationTurn(BaseModel):
+    """One chronological user question and assistant answer, nothing else."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    user: str
+    assistant: str
+
+
+def _bounded_history(
+    turns: list[ConversationTurn] | None,
+) -> list[dict[str, str]]:
+    entries = turns or []
+    if len(entries) > MAX_REWRITE_TURNS:
+        raise tool_error(
+            f"`historical_messages` accepts at most {MAX_REWRITE_TURNS} "
+            "recent turns; pass the most recent ones"
+        )
+    bounded: list[dict[str, str]] = []
+    total = 0
+    for index, turn in enumerate(entries, start=1):
+        if not isinstance(turn, ConversationTurn):  # direct, non-SDK caller
+            raise tool_error(
+                f"history turn {index} must contain exactly `user` and `assistant`"
+            )
+        user, assistant = turn.user.strip(), turn.assistant.strip()
+        if not user or not assistant:
+            raise tool_error(f"history turn {index} cannot contain empty text")
+        if (
+            len(user) > MAX_REWRITE_TURN_CHARS
+            or len(assistant) > MAX_REWRITE_TURN_CHARS
+        ):
+            raise tool_error(
+                f"history turn {index} exceeds {MAX_REWRITE_TURN_CHARS} "
+                "characters per message"
+            )
+        total += len(user) + len(assistant)
+        bounded.append({"user": user, "assistant": assistant})
+    if total > MAX_REWRITE_HISTORY_CHARS:
+        raise tool_error(
+            f"`historical_messages` exceeds {MAX_REWRITE_HISTORY_CHARS} "
+            "characters in total; keep only the relevant recent turns"
+        )
+    return bounded
 
 
 def _options(
@@ -45,11 +88,8 @@ def _options(
     min_similarity: float | None,
     rerank_results: bool | None,
 ) -> dict[str, Any]:
-    """The options of one search, ``None`` and empty lists dropped.
-
-    A ``None`` would overwrite the collection default with nothing, so only
-    the values the caller actually set are sent.
-    """
+    if min_similarity is not None and not 0.0 <= min_similarity <= 1.0:
+        raise tool_error("`min_similarity` must be between 0 and 1")
     candidates: dict[str, Any] = {
         "max_results": config.cap_results(max_results),
         "categories": categories,
@@ -68,9 +108,7 @@ def _options(
     }
 
 
-def build(config: MCPConfig, connection: SSEConnection) -> list[ToolSpec]:
-    """The search and the query rewrite."""
-
+def build(config: MCPConfig, connection: ConnectionLike) -> list[ToolSpec]:
     def search(
         query: str,
         collection: str | None = None,
@@ -87,6 +125,8 @@ def build(config: MCPConfig, connection: SSEConnection) -> list[ToolSpec]:
         rerank_results: bool | None = None,
     ) -> ToolResult:
         """Hybrid search over one collection or over several."""
+        if collection and collections:
+            raise tool_error("pass either `collection` or `collections`, not both")
         options = _options(
             config,
             max_results,
@@ -105,9 +145,10 @@ def build(config: MCPConfig, connection: SSEConnection) -> list[ToolSpec]:
             response = connection.call(
                 "search",
                 lambda: connection.client.search(
-                    names,
+                    names[0],
                     query,
                     options,
+                    collection_names=names,
                     multi_collection_mode=mode,
                     ignore_question_lang_detect=config.ignore_question_lang_detect,
                 ),
@@ -129,8 +170,12 @@ def build(config: MCPConfig, connection: SSEConnection) -> list[ToolSpec]:
             scope = name
         return project_search(response, config, scope)
 
-    def rewrite_query(query: str, generative_model: str | None = None) -> ToolResult:
-        """A question turned into a standalone retrieval query."""
+    def rewrite_query(
+        query: str,
+        generative_model: str | None = None,
+        historical_messages: list[ConversationTurn] | None = None,
+    ) -> ToolResult:
+        """A follow-up question plus optional chat turns, made standalone."""
         model = str(generative_model or "").strip()
         model = model or config.default_generative_model
         if not model:
@@ -139,9 +184,14 @@ def build(config: MCPConfig, connection: SSEConnection) -> list[ToolSpec]:
                 "`list_generative_models()`, or set "
                 "SSE_MCP_DEFAULT_GENERATIVE_MODEL"
             )
+        history = _bounded_history(historical_messages)
         rewritten = connection.call(
             "rewrite_query",
-            lambda: connection.client.rewrite_query(query, generative_model=model),
+            lambda: connection.client.rewrite_query(
+                query,
+                generative_model=model,
+                historical_messages=history,
+            ),
         )
         return project_rewritten_query(rewritten, query)
 
@@ -150,26 +200,29 @@ def build(config: MCPConfig, connection: SSEConnection) -> list[ToolSpec]:
             name="search",
             title="Search",
             description=(
-                "Hybrid (dense + lexical) search of one collection, or of "
-                "several with `collections`. `collection` falls back to "
-                "SSE_MCP_DEFAULT_COLLECTION. Scope with `categories`, "
-                "`documents`, `keywords`; `lexical_only=true` answers from the "
-                "full-text leg alone. Read-only with respect to the corpus — "
-                "it stores the query in the search history. The answer carries "
-                "`query_response_id`: keep it to ask `generate_answer` about "
-                "these hits, and `get_document_content` with a hit's `text_id` "
-                "to read more around one of them."
+                "Hybrid (dense + lexical) search of one collection, or several "
+                "with `collections`. Every requested collection must be "
+                "allowed. Scope with `categories`, `documents`, `keywords`; "
+                "`lexical_only=true` uses full-text search with question "
+                "language stemming. This stores a history row. Keep "
+                "`query_response_id` for `generate_answer` and `get_search`; "
+                "each hit includes its technical `collection_name` for "
+                "`get_document_content`."
             ),
             fn=search,
+            read_only=False,
+            idempotent=False,
+            destructive=False,
         ),
         ToolSpec(
             name="rewrite_query",
             title="Rewrite a query",
             description=(
                 "Turns a follow-up question into a standalone retrieval query "
-                "with a generative model. Call it before `search` when the "
-                'question refers to earlier turns ("and its salary?"). It '
-                "does not search and stores no chat."
+                "with a generative model. For pronouns or references, pass "
+                "chronological `historical_messages` as `{user, assistant}` "
+                f"turns (at most {MAX_REWRITE_TURNS} recent turns). It does "
+                "not search documents or store a chat."
             ),
             fn=rewrite_query,
             idempotent=False,

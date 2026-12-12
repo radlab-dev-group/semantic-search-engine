@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import logging
 
-from ..client import SSEConnection
+from ..client import ConnectionLike
 from ..config import MCPConfig
 from ..projection import ToolResult
 from .spec import ToolSpec
@@ -22,7 +22,7 @@ from .spec import ToolSpec
 logger = logging.getLogger("sse_mcp")
 
 
-def build(config: MCPConfig, connection: SSEConnection) -> list[ToolSpec]:
+def build(config: MCPConfig, connection: ConnectionLike) -> list[ToolSpec]:
     """The reads about the server and the account."""
 
     def whoami() -> ToolResult:
