@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import ipaddress
 import json
 import os
 import sys
@@ -59,38 +60,66 @@ def _mcp_url(args: argparse.Namespace) -> str:
     """The URL of the published server, from the arguments or the env."""
     if args.mcp:
         return args.mcp
+    if os.environ.get("SSE_MCP_PUBLIC_URL"):
+        return str(os.environ["SSE_MCP_PUBLIC_URL"])
     # A server bound to every interface is reached through the loopback.
     host = os.environ.get("SSE_MCP_HTTP_HOST") or "127.0.0.1"
-    if host in ("0.0.0.0", "::", "*"):
+    try:
+        wildcard = ipaddress.ip_address(host.strip("[]")).is_unspecified
+    except ValueError:
+        wildcard = host == "*"
+    if wildcard:
         host = "127.0.0.1"
+    elif ":" in host and not host.startswith("["):
+        host = f"[{host}]"
     port = os.environ.get("SSE_MCP_HTTP_PORT") or "8272"
     path = os.environ.get("SSE_MCP_HTTP_PATH") or "/mcp"
     return f"http://{host}:{port}/{path.strip('/')}"
 
 
+def _bearer_token() -> str:
+    """Caller token for an authenticated MCP endpoint, never from argv."""
+    explicit = os.environ.get("SSE_MCP_PROBE_TOKEN", "").strip()
+    if explicit:
+        return explicit
+    passthrough = os.environ.get("SSE_MCP_PASSTHROUGH_AUTH", "").lower()
+    if passthrough in ("1", "true", "yes", "on"):
+        return os.environ.get("SSE_API_TOKEN", "").strip()
+    return os.environ.get("SSE_MCP_AUTH_TOKEN", "").strip()
+
+
 async def _over_mcp(url: str, args: argparse.Namespace) -> tuple[list[Check], dict]:
     """Probe a published server over streamable HTTP."""
+    import httpx2
     from mcp import ClientSession
     from mcp.client.streamable_http import streamable_http_client
 
     checks: list[Check] = []
-    async with streamable_http_client(url) as (read, write):
-        async with ClientSession(read, write) as session:
-            init = await session.initialize()
-            info = init.server_info
-            checks.append(
-                Check(
-                    "initialize",
-                    True,
-                    f"{getattr(info, 'name', '?')} "
-                    f"{getattr(info, 'version', '?')} at {url}",
+    token = _bearer_token()
+    headers = {"Authorization": f"Bearer {token}"} if token else None
+    # Keep long-lived SSE reads open while bounding all other HTTP operations.
+    timeout = httpx2.Timeout(30.0, read=300.0)
+    async with httpx2.AsyncClient(headers=headers, timeout=timeout) as http_client:
+        async with streamable_http_client(url, http_client=http_client) as (
+            read,
+            write,
+        ):
+            async with ClientSession(read, write) as session:
+                init = await session.initialize()
+                info = init.server_info
+                checks.append(
+                    Check(
+                        "initialize",
+                        True,
+                        f"{getattr(info, 'name', '?')} "
+                        f"{getattr(info, 'version', '?')} at {url}",
+                    )
                 )
-            )
-            names = [tool.name for tool in (await session.list_tools()).tools]
-            checks.append(
-                Check("tools/list", "search" in names, f"{len(names)} tools")
-            )
-            report = await _steps(session.call_tool, args, checks)
+                names = [tool.name for tool in (await session.list_tools()).tools]
+                checks.append(
+                    Check("tools/list", "search" in names, f"{len(names)} tools")
+                )
+                report = await _steps(session.call_tool, args, checks)
     return checks, report
 
 
@@ -189,7 +218,8 @@ async def _steps(
         "collection_names": payload.get("collection_names"),
         "hits": [
             {
-                "collection": hit.get("collection_label"),
+                "collection": hit.get("collection_name"),
+                "collection_label": hit.get("collection_label"),
                 "document": hit.get("document_name"),
                 "page": hit.get("page_number"),
                 "score": hit.get("score"),

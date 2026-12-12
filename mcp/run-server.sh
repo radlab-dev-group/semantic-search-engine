@@ -58,11 +58,15 @@
 #   SSE_MCP_HTTP_PORT=8272
 #   SSE_MCP_USERNAME=mcp_service
 #   SSE_MCP_PASSWORD=...
+#   SSE_MCP_AUTH_TOKEN=<output of openssl rand -hex 32>
+#   SSE_MCP_PUBLIC_URL=https://mcp.example.com/mcp
 #
 # Ports in use around it: 8271 the API, 8280 the model service, 8272 this
-# server.  The endpoint itself carries no authentication of its own — the SSE
-# credentials belong to the server, not to its clients — so bind it to the
-# loopback and put it behind nginx, or firewall the port.
+# server.  MCP client authentication is separate from SSE_API_TOKEN.  For one
+# trusted group set SSE_MCP_AUTH_TOKEN (32+ chars) and SSE_MCP_PUBLIC_URL; for
+# per-user permissions/history set SSE_MCP_PASSTHROUGH_AUTH=true and send each
+# user's SSE bearer token.  A non-loopback bind without either requires the
+# explicit SSE_MCP_ALLOW_UNAUTHENTICATED_HTTP=true proxy opt-in.
 #
 set -euo pipefail
 
@@ -162,7 +166,14 @@ prepare_path() {
   export PYTHONPATH="$join${PYTHONPATH:+:$PYTHONPATH}"
 }
 
-has_deps() { "$1" -c 'import sse_mcp, sse_lib' >/dev/null 2>&1; }
+has_deps() {
+  "$1" -c '
+import sse_lib, sse_mcp.server
+from sse_lib.options import DEFAULT_MULTI_COLLECTION_MODE
+from mcp.server.auth.middleware.auth_context import get_access_token
+from mcp.server.auth.settings import AuthSettings
+' >/dev/null 2>&1
+}
 
 # An activated venv shadows the system python: "command -v python3" then names
 # the venv — the very interpreter we are looking away from.  PATH is therefore
@@ -211,19 +222,28 @@ pick_python() {
   fi
 
   PROBED=()
-  local seen=" "
-  local py real
+  local seen=$'\n' py identity
   for py in ${candidates[@]+"${candidates[@]}"}; do
     [[ -n "$py" ]] || continue
-    real="$(readlink -f -- "$py" 2>/dev/null || printf '%s' "$py")"
-    case "$seen" in *" $real "*) continue ;; esac
-    seen+="$real "
     if [[ ! -e "$py" ]]; then
       PROBED+=("$py — not present")
       continue
     fi
+    if [[ ! -x "$py" ]]; then
+      PROBED+=("$py — not executable")
+      continue
+    fi
+    # python3 and python inside one venv share sys.prefix; two distinct
+    # venvs often share the same resolved base binary and MUST both be tried.
+    identity="$("$py" -c 'import sys; print(sys.prefix)' 2>/dev/null || true)"
+    if [[ -z "$identity" ]]; then
+      PROBED+=("$py — cannot execute Python")
+      continue
+    fi
+    case "$seen" in *$'\n'"$identity"$'\n'*) continue ;; esac
+    seen+="$identity"$'\n'
     if ! has_deps "$py"; then
-      PROBED+=("$py — cannot import sse_mcp/sse_lib")
+      PROBED+=("$py — incompatible or missing sse_mcp/sse-lib/MCP SDK (need sse-lib>=0.1.5, mcp>=2.3)")
       continue
     fi
     PICKED_PY="$py"
@@ -260,10 +280,14 @@ main() {
     err "SSE_API_HOST is unset — the base URL of the SSE API belongs in $ENV_FILE"
     exit 1
   fi
-  if [[ "$is_http" == "1" && -z "${SSE_API_TOKEN:-}" ]]; then
+  local passthrough=0
+  case "${SSE_MCP_PASSTHROUGH_AUTH:-}" in
+    1|true|TRUE|yes|YES|on|ON) passthrough=1 ;;
+  esac
+  if [[ "$is_http" == "1" && "$passthrough" != "1" && -z "${SSE_API_TOKEN:-}" ]]; then
     if [[ -z "${SSE_MCP_USERNAME:-}" || -z "${SSE_MCP_PASSWORD:-}" ]]; then
-      err "sse-mcp over http needs the credentials in every process: set SSE_API_TOKEN,"
-      err "or both SSE_MCP_USERNAME and SSE_MCP_PASSWORD in $ENV_FILE"
+      err "sse-mcp over http needs SSE_API_TOKEN or SSE_MCP_USERNAME/PASSWORD in $ENV_FILE,"
+      err "or SSE_MCP_PASSTHROUGH_AUTH=true so each caller supplies an SSE bearer token"
       exit 1
     fi
   fi
@@ -307,7 +331,9 @@ main() {
   fi
   log "interpreter: $py ($py_label)"
   log "api:         ${SSE_API_HOST:-<SSE_API_HOST is unset>}/${SSE_API_PREFIX:-api} (${SSE_API_LANGUAGE:-pl}, ${SSE_API_TIMEOUT:-60}s)"
-  if [[ -n "${SSE_API_TOKEN:-}" ]]; then
+  if [[ "$passthrough" == "1" ]]; then
+    log "credentials: caller Bearer token (passthrough, per-user history)"
+  elif [[ -n "${SSE_API_TOKEN:-}" ]]; then
     log "credentials: SSE_API_TOKEN"
   elif [[ -n "${SSE_MCP_USERNAME:-}" && -n "${SSE_MCP_PASSWORD:-}" ]]; then
     log "credentials: $SSE_MCP_USERNAME (logs in on the first tool call)"
