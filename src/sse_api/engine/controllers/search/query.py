@@ -283,6 +283,13 @@ class SearchQueryController:
             "query": query_str,
             "stats": final_stats,
             "detailed_results": final_detailed_dict,
+            # The selection and the strategy the search ran with.  A client
+            # which merged several collections has to be able to read back
+            # what it asked for -- ``sse_lib`` exposes both as
+            # ``collection_names`` / ``multi_collection_mode``, and without
+            # them a multi-collection answer looks like a single one.
+            "collection_names": collection_names,
+            "multi_collection_mode": mode,
         }
         if all_structured_results:
             merged_results["structured_results"] = all_structured_results

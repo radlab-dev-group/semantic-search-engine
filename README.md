@@ -1302,6 +1302,10 @@ selects the aggregation:
   with `collection_names` and `multi_collection_mode` next to
   `collection_name`.  The per-collection `score_scale` is reported as
   `collection_score_scales`.
+  The **answer** of a merged search repeats the selection and the mode in
+  `results` (`collection_names`, `multi_collection_mode`), next to
+  `collection_score_scales`, so a client can read back which collections one
+  answer merged instead of remembering what it asked for.
 - A **generative answer** over several collections is forced into the
   numbered RAG mode: a citation instruction for a multi-collection context is
   appended to the system prompt, the answer carries `[1]`, `[2]`… and

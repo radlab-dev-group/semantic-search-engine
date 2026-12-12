@@ -3,8 +3,47 @@ from collections import defaultdict
 from sse_api.data.core.knowledge_extensions import build_fts_query
 
 from django.contrib.postgres.search import SearchVector, SearchQuery, SearchRank
+from django.db import connection
 from sse_api.data.models import CollectionOfDocuments, DocumentPageText, Document
 from sse_api.data.controllers.chunk_offsets import chunk_offsets_for_texts
+
+#: The text search configuration a language code asks for, and the one a
+# language which names none gets.
+TEXT_SEARCH_CONFIG_BY_LANGUAGE = {"pl": "polish", "en": "english"}
+DEFAULT_TEXT_SEARCH_CONFIG = "simple"
+
+# The configurations of the connected database, read once.
+_text_search_configs: set[str] | None = None
+
+
+def available_text_search_configs() -> set[str]:
+    """The ``pg_ts_config`` names of the connected database."""
+    global _text_search_configs
+    if _text_search_configs is None:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT cfgname FROM pg_ts_config")
+            _text_search_configs = {row[0] for row in cursor.fetchall()}
+    return _text_search_configs
+
+
+def text_search_config(language: str | None) -> str:
+    """The FTS configuration a language maps to, ``simple`` when there is none.
+
+    ``to_tsvector('polish', ...)`` is a hard error, not an empty result: a
+    database does not have to carry every configuration of the manual, and a
+    missing one would take the whole lexical leg down -- and with it a hybrid
+    search -- over nothing but the name of a tokenizer.
+    """
+    name = TEXT_SEARCH_CONFIG_BY_LANGUAGE.get(
+        str(language or "").strip().lower(), DEFAULT_TEXT_SEARCH_CONFIG
+    )
+    if name == DEFAULT_TEXT_SEARCH_CONFIG:
+        return name
+    return (
+        name
+        if name in available_text_search_configs()
+        else DEFAULT_TEXT_SEARCH_CONFIG
+    )
 
 
 class DBTextSearchController:
@@ -329,7 +368,12 @@ class DBTextSearchController:
         filters : dict, optional
             Additional filters (e.g., document_names, relative_paths).
         language : str, optional
-            Language for the FTS configuration (e.g., 'polish', 'english').
+            Language of the question, used only to pick the text search
+            configuration of this leg (``pl`` -> ``polish``).  It never
+            narrows the rows: the language a question is written in says
+            nothing about the language of the chunks, and the configuration
+            it names may not exist in the database at all.  A ``language``
+            entry of ``filters`` is an explicit filter and still applies.
         only_used_to_search : bool, default True
             Limit to the chunks of the documents enabled in the search
             (``Document.use_in_search=True``).
@@ -360,15 +404,9 @@ class DBTextSearchController:
                 )
             if "language" in filters and filters["language"]:
                 queryset = queryset.filter(language=filters["language"])
-        elif language:
-            queryset = queryset.filter(language=language)
 
         # Map language code to Postgres FTS config name
-        lang_config = "simple"
-        if language == "pl":
-            lang_config = "polish"
-        elif language == "en":
-            lang_config = "english"
+        lang_config = text_search_config(language)
 
         vector = SearchVector(
             "text_str", weight="A", config=lang_config

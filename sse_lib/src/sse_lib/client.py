@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import mimetypes
 import os
+import threading
 from typing import (
     Any,
     Dict,
@@ -29,7 +30,12 @@ from typing import (
 )
 
 from sse_lib import endpoints
-from sse_lib.exceptions import SSEAPIError, SSEConfigError, SSEValueError
+from sse_lib.exceptions import (
+    SSEAPIError,
+    SSEAuthenticationError,
+    SSEConfigError,
+    SSEValueError,
+)
 from sse_lib.models import (
     Answer,
     Chat,
@@ -179,6 +185,7 @@ class SSEClient:
             self.transport.set_token(resolved_token, token_type)
         self._token_type = token_type
         self._refresh_token: Optional[str] = None
+        self._auth_lock = threading.Lock()
         self.default_search_options = default_search_options
         self.default_indexing_options = default_indexing_options
 
@@ -254,7 +261,18 @@ class SSEClient:
         higher-level methods.
         """
         self._ensure_authenticated()
-        return self.transport.request(method, endpoint, **kwargs)
+        failed_token = self.transport.token
+        try:
+            return self.transport.request(method, endpoint, **kwargs)
+        except SSEAuthenticationError:
+            if not self._can_recover_authentication:
+                raise
+            # One recovery at most per request.  A static token without a
+            # refresh token or password is deliberately never retried.
+            with self._auth_lock:
+                if self.transport.token == failed_token:
+                    self._recover_authentication()
+            return self.transport.request(method, endpoint, **kwargs)
 
     def get(
         self, endpoint: str, params: Optional[Mapping[str, Any]] = None, **kwargs
@@ -1417,9 +1435,29 @@ class SSEClient:
     delete_chats = delete_chat
 
     # --- internals -----------------------------------------------------------
+    @property
+    def _can_recover_authentication(self) -> bool:
+        return bool(self._refresh_token or (self.username and self.password))
+
+    def _recover_authentication(self) -> None:
+        """Refresh an OAuth token, or log in again with a password."""
+        if self._refresh_token:
+            try:
+                self.refresh_access_token()
+                return
+            except SSEAuthenticationError:
+                if not (self.username and self.password):
+                    raise
+                # A deployment may offer password login as a fallback after
+                # an SSO refresh token has been revoked.
+        if self.username and self.password:
+            self.login()
+
     def _ensure_authenticated(self) -> None:
         if self.transport.token is None and self.username and self.password:
-            self.login()
+            with self._auth_lock:
+                if self.transport.token is None:
+                    self.login()
 
     def _with_language(self, params: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
         merged = dict(params or {})

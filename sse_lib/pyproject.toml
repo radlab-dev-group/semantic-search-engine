@@ -7,7 +7,7 @@
 # to any project that has to talk to a Semantic Search Engine deployment,
 # without pulling in Django, torch or pymilvus.
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -15,12 +15,12 @@ name = "sse-lib"
 description = "Thin Python client for the Semantic Search Engine (SSE) REST API"
 readme = "README.md"
 requires-python = ">=3.9"
-license = { text = "Apache-2.0" }
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 authors = [{ name = "RadLab" }]
 keywords = ["semantic-search", "rag", "rest", "client", "sse", "search-engine"]
 classifiers = [
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: Apache Software License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.9",

@@ -954,8 +954,13 @@ class DBSemanticSearchController:
             )
             return {}, {}, []
 
-        # if user passed language then only embeddings with
-        # given language will be filtered to calculate similarity
+        # The language of the question picks the text search configuration of
+        # the lexical leg, and that is all it is allowed to do.  It used to
+        # filter both legs by the language the chunks were indexed with, which
+        # drops a question written in one language over a corpus indexed in
+        # another to no results at all — and named a text search configuration
+        # (``polish``) which a database does not have to carry, taking the
+        # whole search down with a ProgrammingError.
         lang_str = (
             None
             if ignore_question_lang_detect
@@ -1029,7 +1034,6 @@ class DBSemanticSearchController:
                 filters={
                     "document_names": docs_to_search,
                     "relative_paths": relative_paths,
-                    "language": lang_str,
                 },
                 language=lang_str,
                 keywords=search_params.get("keywords"),
@@ -1064,7 +1068,6 @@ class DBSemanticSearchController:
                 search_text=question_str,
                 max_results=milvus_max_results,
                 rerank_results=do_rerank if not hybrid_search else False,
-                language=lang_str,
                 return_with_factored_fields=bool(
                     search_params.get("return_with_factored_fields", False)
                 ),
