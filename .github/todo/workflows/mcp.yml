@@ -1,0 +1,103 @@
+name: MCP and SSE client
+
+on:
+  push:
+    branches: [main, master, "feature/*"]
+    paths:
+      - "mcp/**"
+      - "sse_lib/**"
+      - ".bandit"
+      - ".github/workflows/mcp.yml"
+  pull_request:
+    paths:
+      - "mcp/**"
+      - "sse_lib/**"
+      - ".bandit"
+      - ".github/workflows/mcp.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: |
+            mcp/pyproject.toml
+            sse_lib/pyproject.toml
+      - name: Install both packages from the checkout
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ./sse_lib -e './mcp[dev]'
+      - name: Test sse-lib
+        working-directory: sse_lib
+        run: python -m pytest -q
+      - name: Test sse-mcp
+        working-directory: mcp
+        run: python -m pytest -q
+
+  quality-and-packaging:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            mcp/pyproject.toml
+            sse_lib/pyproject.toml
+      - name: Install toolchain
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ./sse_lib -e './mcp[dev]'
+      - name: Black
+        run: |
+          (cd mcp && black --check src tests scripts)
+          (cd sse_lib && black --check src tests)
+      - name: flake8
+        run: |
+          flake8 --max-line-length=100 mcp/src mcp/tests mcp/scripts
+          flake8 --max-line-length=100 sse_lib/src
+      - name: mypy (MCP public and internal modules)
+        working-directory: mcp
+        run: mypy src/sse_mcp
+      - name: Bandit
+        working-directory: mcp
+        run: bandit -r src scripts -c ../.bandit -q
+      - name: Launcher syntax and module entry point
+        run: |
+          bash -n mcp/run-server.sh
+          python -m sse_mcp.server --version | grep '^sse-mcp '
+      - name: Build standalone distributions
+        run: |
+          python -m build sse_lib
+          python -m build mcp
+      - name: Install and inspect wheels in an isolated environment
+        run: |
+          python -m venv /tmp/sse-wheel-check
+          /tmp/sse-wheel-check/bin/pip install sse_lib/dist/*.whl mcp/dist/*.whl
+          /tmp/sse-wheel-check/bin/python - <<'PY'
+          from pathlib import Path
+          import sse_lib
+          import sse_mcp
+
+          site_packages = Path(sse_mcp.__file__).parent.parent
+          for module in (sse_lib, sse_mcp):
+              assert Path(module.__file__).with_name("py.typed").is_file()
+          for distribution in ("sse_lib", "sse_mcp"):
+              licenses = list(site_packages.glob(
+                  f"{distribution}-*.dist-info/licenses/LICENSE"
+              ))
+              assert licenses, f"Apache license missing from {distribution}"
+          PY
+          /tmp/sse-wheel-check/bin/python -m sse_mcp.server --version | grep '^sse-mcp '
