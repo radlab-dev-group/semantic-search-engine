@@ -214,3 +214,9 @@ sse_rest_api/upload_sse/*
 /upload_sse/*
 /.celery-worker.pid
 /.docs-dont-upload/
+
+# The agent workbench
+#  `.awb/` holds what a session leaves of its tools — generated references
+#  such as the A2UI catalog of `air_ui` — and is rewritten per session, so
+#  the branch keeps none of it.
+.awb/

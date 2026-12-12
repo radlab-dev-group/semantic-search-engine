@@ -778,3 +778,54 @@ class MultiCollectionCompletionTests(EndpointInputMixin, TestCase):
         stats = uqr.call_args.kwargs["general_stats_json"]
         self.assertEqual(len(stats), 1)
         self.assertIn("score_weighted_scaled", next(iter(stats.values())))
+
+    def _results_of_two_collections(self, options):
+        """The ``results`` of one search over ``col_a`` and ``col_b``."""
+        collections = {
+            "col_a": make_collection("col_a", "Kolekcja A"),
+            "col_b": make_collection("col_b", "Kolekcja B"),
+        }
+        sem = MagicMock()
+        sem.search_with_options.side_effect = lambda **kwargs: (
+            one_collection_results(doc=f"{kwargs['collection'].name}.pdf"),
+            [],
+            [],
+        )
+        with (
+            patch(
+                "sse_api.engine.api.RelationalDBController.get_collection",
+                side_effect=lambda collection_name, created_by: collections.get(
+                    collection_name
+                ),
+            ),
+            patch(
+                "sse_api.engine.controllers.search.query.DBSemanticSearchController."
+                "prepare_controller_for_collection",
+                return_value=sem,
+            ),
+            patch("sse_api.engine.models.UserQuery.objects.create"),
+            patch("sse_api.engine.models.UserQueryResponse.objects.create") as uqr,
+        ):
+            uqr.return_value = MagicMock(pk=17)
+            response = self.invoke(
+                SearchWithOptions,
+                {
+                    "collection_names": '["col_a", "col_b"]',
+                    "query_str": "pytanie",
+                    "options": options,
+                },
+            )
+        self.assertTrue(response.data["status"])
+        return response.data["body"]["results"]
+
+    def test_the_answer_reports_the_collections_it_searched(self):
+        results = self._results_of_two_collections(
+            {"multi_collection_mode": "per_collection"}
+        )
+        self.assertEqual(results["collection_names"], ["col_a", "col_b"])
+        self.assertEqual(results["multi_collection_mode"], "per_collection")
+
+    def test_the_answer_reports_the_default_mode_as_well(self):
+        results = self._results_of_two_collections({})
+        self.assertEqual(results["collection_names"], ["col_a", "col_b"])
+        self.assertEqual(results["multi_collection_mode"], "global_limit")

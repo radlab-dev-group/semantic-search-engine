@@ -76,6 +76,15 @@ An application which keeps the session of a user stores `client.token` and
 `refresh_access_token()`; the identity provider rotates it, so the new one is
 read from `client.refresh_token` after every refresh.
 
+On an HTTP 401/403 from an authenticated endpoint, `SSEClient` performs **at
+most one** recovery attempt when it has a way to authenticate again: it first
+refreshes a stored OAuth refresh token (falling back to username/password when
+both are configured), or logs in again with username/password. Concurrent
+first logins/refreshes share a lock. A pre-existing static token with neither a
+refresh token nor password is never retried in a loop. Ordinary SSE
+username/password login uses a persistent DRF token; automatic refresh matters
+primarily for expiring or revoked OAuth access tokens.
+
 ## Configuration
 
 | Constructor argument | Environment variable | Default | Meaning |
