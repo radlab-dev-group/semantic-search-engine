@@ -8,11 +8,12 @@ from sse_lib import (
     GenerativeOptions,
     IndexingOptions,
     SearchOptions,
+    SSEAuthenticationError,
     SSEClient,
     SSEValueError,
     build_options,
 )
-from support import HOST, FakeSession, INDEXING, build_client, ok
+from support import HOST, FakeSession, INDEXING, build_client, ok, response
 
 
 class OptionsRegressionTest(unittest.TestCase):
@@ -103,3 +104,62 @@ class ClientRegressionTest(unittest.TestCase):
         client.search("docs", "q", {"custom": 2})
         sent = json.loads(client.fake_session.calls[0].json["options"])
         self.assertEqual(sent["custom"], 2)
+
+    def test_password_client_recovers_once_from_an_unauthorised_response(self):
+        client = build_client(
+            [
+                response({"detail": "expired"}, status_code=401),
+                response({"token": "fresh-token"}),
+                ok({"collections": []}),
+            ],
+            token="expired-token",
+            username="alice",
+            password="secret",
+        )
+        self.assertEqual(client.list_collections(), [])
+        calls = client.fake_session.calls
+        self.assertEqual(len(calls), 3)
+        self.assertTrue(calls[1].url.endswith("/login"))
+        self.assertEqual(calls[2].headers["Authorization"], "Token fresh-token")
+
+    def test_oauth_client_refreshes_an_expired_access_token(self):
+        client = build_client(
+            [
+                response({"token": "old", "refresh_token": "refresh-1"}),
+                response({"detail": "expired"}, status_code=401),
+                response({"token": "new", "refresh_token": "refresh-2"}),
+                ok({"collections": []}),
+            ],
+            token=None,
+        )
+        client.login_with_code("code", "state")
+        self.assertEqual(client.list_collections(), [])
+        calls = client.fake_session.calls
+        self.assertTrue(calls[2].url.endswith("/refresh_token"))
+        self.assertEqual(calls[2].json, {"refresh_token": "refresh-1"})
+        self.assertEqual(calls[3].headers["Authorization"], "Token new")
+        self.assertEqual(client.refresh_token, "refresh-2")
+
+    def test_static_token_is_not_retried_without_a_recovery_credential(self):
+        client = build_client(
+            [response({"detail": "revoked"}, status_code=401)],
+            token="static-token",
+        )
+        with self.assertRaises(SSEAuthenticationError):
+            client.list_collections()
+        self.assertEqual(len(client.fake_session.calls), 1)
+
+    def test_failed_recovery_does_not_start_a_login_loop(self):
+        client = build_client(
+            [
+                response({"detail": "expired"}, status_code=401),
+                response({"token": "still-rejected"}),
+                response({"detail": "forbidden"}, status_code=403),
+            ],
+            token="expired",
+            username="alice",
+            password="secret",
+        )
+        with self.assertRaises(SSEAuthenticationError):
+            client.list_collections()
+        self.assertEqual(len(client.fake_session.calls), 3)

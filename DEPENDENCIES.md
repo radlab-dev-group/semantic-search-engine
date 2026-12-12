@@ -212,8 +212,20 @@ Used for local development of PostgreSQL and Milvus services:
 
 | Directory | Purpose |
 |-----------|---------|
-| `mcp/` | Read-only Model Context Protocol server of the SSE REST API (`sse-mcp`, pip-installable, own venv; depends on the `mcp` SDK and `sse_lib` only) |
+| `mcp/` | Corpus-read-only Model Context Protocol server of the SSE REST API (`sse-mcp`, pip-installable, own venv; search/RAG persist history; dedicated tests and CI) |
 | `src/sse_tools/` | Standalone admin utilities, evaluation scripts (BLEU, ROUGE, IR metrics, hyperparameter tuner), and document converters |
 | `src/sse_models/` | Standalone model service (embed, rerank, tokenize, truncate, denoise, extractive QA, token chunking — FastAPI, own `requirements-models.txt`) |
 | `sse_lib/` | Standalone Python client library of the SSE REST API (installable with pip) |
 | `scripts/` | Shell utility scripts for infrastructure management |
+
+The standalone MCP package intentionally stays outside the Django/ML dependency
+set. `mcp/pyproject.toml` requires `mcp>=2.3,<3.0` (Python 3.10+) and the sibling
+`sse-lib>=0.1.5,<0.2.0`, plus the directly imported SDK support packages
+`pydantic>=2.12,<3.0` and `httpx2>=2.10.0,<3.0` (used by the authenticated
+Streamable HTTP probe); `sse_lib` itself depends
+only on `requests>=2.31,<3.0`.
+`sse-lib` 0.1.5 must be published before `sse-mcp` when releasing to PyPI —
+0.1.3 does not contain the multi-collection constants and models imported by
+the MCP server. Both standalone wheels ship `py.typed` and the Apache-2.0
+license. `.github/workflows/mcp.yml` tests them on Python 3.10–3.13 and verifies
+their built wheels in an isolated environment.
