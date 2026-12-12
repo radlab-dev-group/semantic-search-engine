@@ -38,15 +38,15 @@ def test_defaults() -> None:
     assert config.total_char_budget == 12000
     assert config.percentage_rank_mass == 40.0
     assert config.log_level == "INFO"
-    assert config.ignore_question_lang_detect is True
+    assert config.ignore_question_lang_detect is False
     assert config.warnings == ()
 
 
-def test_the_question_language_is_left_alone_unless_asked() -> None:
+def test_legacy_engines_can_ignore_question_language_explicitly() -> None:
     config = load_config(
-        env(SSE_MCP_IGNORE_QUESTION_LANG_DETECT="false", SSE_API_TOKEN="t")
+        env(SSE_MCP_IGNORE_QUESTION_LANG_DETECT="true", SSE_API_TOKEN="t")
     )
-    assert config.ignore_question_lang_detect is False
+    assert config.ignore_question_lang_detect is True
 
 
 def test_host_is_required() -> None:
@@ -121,6 +121,23 @@ def test_http_path_gains_its_slash() -> None:
         env(SSE_MCP_TRANSPORT="http", SSE_MCP_HTTP_PATH="mcp", SSE_API_TOKEN="t")
     )
     assert config.http_path == "/mcp"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://[::1/mcp",
+        "https://:8272/mcp",
+        "https://mcp.example.test:bad/mcp",
+        "https://user:pass@mcp.example.test/mcp",
+        "https://mcp.example.test/my mcp",
+        "https://mcp.example.test/mcp?token=x",
+        "ftp://mcp.example.test/mcp",
+    ],
+)
+def test_public_url_syntax_errors_name_the_setting(url: str) -> None:
+    with pytest.raises(MCPConfigError, match="SSE_MCP_PUBLIC_URL"):
+        load_config(env(SSE_API_TOKEN="t", SSE_MCP_PUBLIC_URL=url))
 
 
 def test_allow_collections_is_a_deduplicated_list() -> None:

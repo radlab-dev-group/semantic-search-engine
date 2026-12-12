@@ -5,7 +5,7 @@ support.py
 Test doubles: a ``requests.Session`` replacement which records the outgoing
 calls and answers with canned bodies, and a harness which calls a tool through
 the real server.  No socket is opened and no API is needed, which is what makes
-the endpoint, the payload and the token budget assertable.
+the endpoint, the payload and the character budget assertable.
 """
 
 from __future__ import annotations
@@ -288,6 +288,10 @@ def build_config(**overrides: Any) -> MCPConfig:
     """A validated config, with ``MCPConfig`` fields overridden."""
     env = dict(BASE_ENV)
     env.update(overrides.pop("env", {}))
+    # Tests may pass either env={...} or a direct SSE_* keyword for brevity.
+    for name in list(overrides):
+        if name.startswith("SSE_"):
+            env[name] = str(overrides.pop(name))
     config = load_config(env)
     return replace(config, **overrides) if overrides else config
 

@@ -2,7 +2,7 @@
 test_projection.py
 ------------------
 
-The token budget is a rule of the server, so it is tested against a canned
+The character budget is a rule of the server, so it is tested against a canned
 body: what a hit keeps, where the text is cut, what the budget drops, and
 whether the text block a text-only client shows is still readable.
 """
@@ -22,6 +22,7 @@ from sse_lib import (
 from sse_mcp.config import load_config
 from sse_mcp.projection import (
     cut_text,
+    finalize_result,
     project_answer,
     project_categories,
     project_collection,
@@ -135,11 +136,15 @@ def test_project_document_preview_marks_the_window() -> None:
     preview = DocumentPreview.from_api(
         document_content_body("First page. " * 400, max_chars_per_hit=1200)
     )
-    result = project_document_preview(preview, config())
+    cfg = config(SSE_MCP_MAX_DOCUMENT_CHARS="1200")
+    result = finalize_result(
+        project_document_preview(preview, cfg, collection="alpha"), cfg
+    )
     assert result.payload["truncated"] is True
     assert result.payload["next_page"] == 3
+    assert result.payload["next_cursor"]
     assert len(result.payload["text"]) <= 1201
-    assert "from_page=3" in result.text
+    assert "only `cursor=" in result.text
 
 
 # --- search ------------------------------------------------------------------
@@ -180,18 +185,21 @@ def test_project_search_drops_hits_over_the_budget() -> None:
         "alpha",
     )
     assert result.payload["total"] == 5
-    assert result.payload["returned"] == 2
-    assert result.payload["dropped_hits"] == 3
-    assert result.payload["truncated"] is True
-    assert "Dropped 3 hit(s)" in result.text
-
-
-def test_project_search_keeps_one_hit_even_under_budget() -> None:
-    body = search_body(hit(text="y" * 5000), hit())
-    result = project_search(
-        search_response(body), config(SSE_MCP_TOTAL_CHAR_BUDGET="100"), "alpha"
-    )
     assert result.payload["returned"] == 1
+    assert result.payload["dropped_hits"] == 4
+    assert result.payload["truncated"] is True
+    assert "Dropped 4 hit(s)" in result.text
+
+
+def test_tiny_budget_preserves_the_query_handle_not_an_oversized_hit() -> None:
+    body = search_body(hit(text="y" * 5000), hit())
+    cfg = config(SSE_MCP_TOTAL_CHAR_BUDGET="100")
+    result = finalize_result(
+        project_search(search_response(body), cfg, "alpha"), cfg
+    )
+    assert result.payload["query_response_id"] == 42
+    assert result.payload.get("returned", 0) == 0
+    assert not result.payload.get("hits")
 
 
 def test_project_search_without_hits_is_not_an_error() -> None:
@@ -249,7 +257,8 @@ def test_project_history_is_capped() -> None:
     result = project_history(entries, config(SSE_MCP_MAX_HISTORY_ENTRIES="5"))
     assert result.payload["total"] == 5
     assert result.payload["reported"] == 30
-    assert "25 older entries left out" in result.text
+    assert "25 more allowed entries" in result.text
+    assert result.payload["next_offset"] == 5
 
 
 def test_project_search_detail() -> None:

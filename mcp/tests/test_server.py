@@ -58,7 +58,9 @@ WRITE_TOOLS = {
     "rate_answer",
     "delete_search_history",
 }
+PERSISTING_TOOLS = {"search", "generate_answer"}
 COSTLY_TOOLS = {"generate_answer", "rewrite_query"}
+NON_IDEMPOTENT_TOOLS = COSTLY_TOOLS | {"search"}
 
 
 def tool_names(harness) -> list[str]:
@@ -79,20 +81,21 @@ def test_no_write_tool_is_registered(harness) -> None:
     assert not (set(tool_names(harness)) & WRITE_TOOLS)
 
 
-def test_every_tool_is_annotated_read_only(harness) -> None:
+def test_annotations_distinguish_reads_from_history_writes(harness) -> None:
     for tool in asyncio.run(harness.server.list_tools()):
         annotations = tool.annotations
         assert annotations is not None, tool.name
-        assert annotations.read_only_hint is True, tool.name
-        assert annotations.destructive_hint is not True, tool.name
+        expected_read_only = tool.name not in PERSISTING_TOOLS
+        assert annotations.read_only_hint is expected_read_only, tool.name
+        assert annotations.destructive_hint is False, tool.name
         assert annotations.open_world_hint is True, tool.name
 
 
-def test_the_costly_tools_are_not_idempotent(harness) -> None:
+def test_search_and_costly_tools_are_not_idempotent(harness) -> None:
     tools = {tool.name: tool for tool in asyncio.run(harness.server.list_tools())}
-    for name in COSTLY_TOOLS:
+    for name in NON_IDEMPOTENT_TOOLS:
         assert tools[name].annotations.idempotent_hint is False, name
-    for name in READ_TOOLS - COSTLY_TOOLS:
+    for name in READ_TOOLS - NON_IDEMPOTENT_TOOLS:
         assert tools[name].annotations.idempotent_hint is True, name
 
 
@@ -172,6 +175,18 @@ def test_main_reports_a_broken_configuration(monkeypatch, capsys) -> None:
         monkeypatch.delenv(name, raising=False)
     assert main([]) == 2
     assert "SSE_API_HOST" in capsys.readouterr().err
+
+
+def test_main_reports_a_malformed_upstream_url_without_a_traceback(
+    monkeypatch, capsys
+) -> None:
+    monkeypatch.setenv("SSE_API_HOST", "http://[::1")
+    monkeypatch.setenv("SSE_API_TOKEN", "t")
+    monkeypatch.setenv("SSE_MCP_TRANSPORT", "stdio")
+    assert main([]) == 2
+    error = capsys.readouterr().err
+    assert "could not initialise the upstream client" in error
+    assert "Traceback" not in error
 
 
 def test_main_accepts_the_version_flag(capsys) -> None:

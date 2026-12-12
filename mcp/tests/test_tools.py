@@ -67,7 +67,8 @@ def test_get_document_content_by_name(harness) -> None:
     )
     assert harness.last.params["document_name"] == "doc.pdf"
     assert result.structured_content["document_name"] == "doc.pdf"
-    assert "from_page=3" in result.content[0].text
+    assert result.structured_content["next_cursor"]
+    assert "only `cursor=" in result.content[0].text
 
 
 def test_get_document_content_by_text_id(harness) -> None:
@@ -192,29 +193,27 @@ def test_search_without_a_collection_and_without_a_default(harness) -> None:
     assert "list_collections" in str(caught.value)
 
 
-def test_search_takes_no_language_from_the_question(harness) -> None:
+def test_search_detects_question_language_for_fts_by_default(harness) -> None:
     harness.session.routes["search_with_options"] = ok(search_body(hit()))
     harness.call("search", {"query": "zasady pisania", "collection": "alpha"})
-    # The engine detects the language of the question and would scope both
-    # legs by it, so the search has to ask it to leave the language alone.
-    assert harness.last.json["ignore_question_lang_detect"] is True
+    # Current engines use this only for FTS stemming/stop words, never as a
+    # filter on chunk language. sse_lib omits the false/default field.
+    assert "ignore_question_lang_detect" not in harness.last.json
 
 
-def test_search_of_several_collections_takes_no_language(harness) -> None:
+def test_multi_search_also_detects_question_language_by_default(harness) -> None:
     harness.session.routes["search_with_options"] = ok(search_body(hit()))
     harness.call("search", {"query": "q", "collections": ["alpha", "beta"]})
-    assert harness.last.json["ignore_question_lang_detect"] is True
+    assert "ignore_question_lang_detect" not in harness.last.json
 
 
-def test_search_can_be_told_to_detect_the_language() -> None:
+def test_legacy_engine_can_explicitly_ignore_question_language() -> None:
     harness = build_harness(
         routes={"search_with_options": ok(search_body(hit()))},
-        env={"SSE_MCP_IGNORE_QUESTION_LANG_DETECT": "false"},
+        env={"SSE_MCP_IGNORE_QUESTION_LANG_DETECT": "true"},
     )
     harness.call("search", {"query": "q", "collection": "alpha"})
-    # sse_lib sends the field only when it is true; absent means the engine
-    # default, which is the detection.
-    assert "ignore_question_lang_detect" not in harness.last.json
+    assert harness.last.json["ignore_question_lang_detect"] is True
 
 
 def test_search_respects_the_allow_list(harness) -> None:
@@ -261,6 +260,7 @@ def test_rewrite_query_without_a_model(harness) -> None:
 
 
 def test_generate_answer_sends_the_mandatory_options(harness) -> None:
+    harness.session.routes["get_search_history"] = ok(history_entry())
     harness.session.routes["generative_answer"] = ok(answer_body())
     result = harness.call(
         "generate_answer",
@@ -345,13 +345,11 @@ def test_list_search_history_of_every_collection(harness) -> None:
     assert "collection_name" not in (harness.last.params or {})
 
 
-def test_a_nonsensical_history_limit_keeps_the_newest(harness) -> None:
-    harness.session.routes["search_history"] = ok(
-        history_body(history_entry(42), history_entry(43))
-    )
-    result = harness.call("list_search_history", {"limit": -1})
-    assert result.structured_content["total"] == 1
-    assert result.structured_content["history"][0]["query_response_id"] == 42
+def test_a_nonsensical_history_limit_is_rejected_before_io(harness) -> None:
+    with pytest.raises(ToolError) as caught:
+        harness.call("list_search_history", {"limit": -1})
+    assert "at least 1" in str(caught.value)
+    assert harness.calls == []
 
 
 def test_get_search(harness) -> None:
